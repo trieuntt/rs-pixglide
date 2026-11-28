@@ -5,6 +5,7 @@
 #include <windows.h>
 #include <wincodec.h>
 #include <wrl/client.h>
+#include <lcms2.h>
 
 #include <algorithm>
 #include <cmath>
@@ -394,72 +395,60 @@ void apply_icc_to_srgb(ImageBuffer& buf, std::span<const uint8_t> icc_profile) {
     if (buf.empty() || icc_profile.empty() || is_srgb_icc_profile(icc_profile)) {
         return;
     }
-    ComInitGuard com;
-    auto factory = create_wic_factory();
-    if (!factory) return;
 
-    ComPtr<IWICColorContext> src_ctx, dst_ctx;
-    if (FAILED(factory->CreateColorContext(&src_ctx)) || FAILED(factory->CreateColorContext(&dst_ctx))) {
-        return;
-    }
-    if (FAILED(src_ctx->InitializeFromMemory(icc_profile.data(), static_cast<UINT>(icc_profile.size())))) {
-        return;
-    }
-    if (FAILED(dst_ctx->InitializeFromExifColorSpace(1))) { // 1 = sRGB
+    // Little CMS 2 (lcms2): accurate ICC v2/v4 color management (Display P3, Adobe RGB, ProPhoto RGB -> sRGB)
+    // with perceptual intent and black-point compensation, zero COM/WIC overhead.
+    struct ThreadLocalSrgbProfile {
+        cmsHPROFILE profile = nullptr;
+        ThreadLocalSrgbProfile() { profile = cmsCreate_sRGBProfile(); }
+        ~ThreadLocalSrgbProfile() { if (profile) cmsCloseProfile(profile); }
+    };
+    thread_local ThreadLocalSrgbProfile tl_srgb;
+    if (!tl_srgb.profile) return;
+
+    cmsHPROFILE src_profile = cmsOpenProfileFromMem(
+        icc_profile.data(),
+        static_cast<cmsUInt32Number>(icc_profile.size()));
+    if (!src_profile) return;
+
+    const cmsColorSpaceSignature cs = cmsGetColorSpace(src_profile);
+    if (cs != cmsSigRgbData) {
+        cmsCloseProfile(src_profile);
         return;
     }
 
-    // IWICColorTransform requires straight 32bppBGRA as BOTH source and destination
-    // (32bppPBGRA fails Initialize with WINCODEC_ERR_UNSUPPORTEDPIXELFORMAT!).
-    std::vector<uint8_t> straight;
-    uint8_t* src_ptr = buf.pixels.data();
-    size_t src_bytes = buf.pixels.size();
+    cmsHTRANSFORM xform = cmsCreateTransform(
+        src_profile,
+        TYPE_BGRA_8,
+        tl_srgb.profile,
+        TYPE_BGRA_8,
+        INTENT_PERCEPTUAL,
+        cmsFLAGS_BLACKPOINTCOMPENSATION | cmsFLAGS_COPY_ALPHA);
+    cmsCloseProfile(src_profile);
+    if (!xform) return;
+
+    const cmsUInt32Number num_pixels = static_cast<cmsUInt32Number>(
+        static_cast<size_t>(buf.width) * static_cast<size_t>(buf.height));
+
     if (buf.has_alpha) {
+        // Color transform must operate on straight (unpremultiplied) RGB channels
+        std::vector<uint8_t> straight;
         unpremultiply_bgra_to_bgra(buf, straight);
-        src_ptr = straight.data();
-        src_bytes = straight.size();
-    }
-
-    ComPtr<IWICBitmap> src_bmp;
-    if (FAILED(factory->CreateBitmapFromMemory(
-            static_cast<UINT>(buf.width),
-            static_cast<UINT>(buf.height),
-            GUID_WICPixelFormat32bppBGRA,
-            static_cast<UINT>(buf.stride),
-            static_cast<UINT>(src_bytes),
-            src_ptr,
-            &src_bmp))) {
-        return;
-    }
-
-    ComPtr<IWICColorTransform> xform;
-    if (FAILED(factory->CreateColorTransformer(&xform))) return;
-    if (FAILED(xform->Initialize(src_bmp.Get(), src_ctx.Get(), dst_ctx.Get(), GUID_WICPixelFormat32bppBGRA))) {
-        return;
-    }
-
-    std::vector<uint8_t> converted;
-    try {
-        converted.resize(buf.pixels.size());
-    } catch (const std::bad_alloc&) {
-        return;
-    }
-    if (SUCCEEDED(xform->CopyPixels(
-            nullptr,
-            static_cast<UINT>(buf.stride),
-            static_cast<UINT>(converted.size()),
-            converted.data()))) {
-        const bool had_alpha = buf.has_alpha;
-        buf.pixels = std::move(converted);
-        if (had_alpha) {
+        if (straight.size() == buf.pixels.size()) {
+            cmsDoTransform(xform, straight.data(), straight.data(), num_pixels);
+            buf.pixels = std::move(straight);
             premultiply_bgra_inplace(buf);
-        } else {
-            const size_t total = static_cast<size_t>(buf.width) * static_cast<size_t>(buf.height);
-            for (size_t i = 0; i < total; ++i) {
-                buf.pixels[i * 4 + 3] = 255;
-            }
+        }
+    } else {
+        // Zero-copy in-place BGRA transform for opaque photos (HEIC, JPEG, WebP, JXL, RAW)
+        cmsDoTransform(xform, buf.pixels.data(), buf.pixels.data(), num_pixels);
+        const size_t total = static_cast<size_t>(buf.width) * static_cast<size_t>(buf.height);
+        for (size_t i = 0; i < total; ++i) {
+            buf.pixels[i * 4 + 3] = 255;
         }
     }
+
+    cmsDeleteTransform(xform);
 }
 
 void extract_wic_metadata_only(

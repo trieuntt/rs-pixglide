@@ -24,7 +24,15 @@ endif()
 find_package(libheif CONFIG REQUIRED)
 find_package(WebP CONFIG REQUIRED)
 find_package(lunasvg CONFIG REQUIRED)
+find_package(lcms2 CONFIG REQUIRED)
+find_package(libjpeg-turbo CONFIG REQUIRED)
+find_package(libraw CONFIG REQUIRED)
+find_package(mimalloc CONFIG REQUIRED)
 find_package(GTest CONFIG REQUIRED)
+
+find_library(JXL_LIB NAMES jxl REQUIRED)
+find_library(JXL_THREADS_LIB NAMES jxl_threads REQUIRED)
+find_library(JXL_CMS_LIB NAMES jxl_cms REQUIRED)
 
 # ---------------------------------------------------------------------------
 # 1. viewra_core (Headless image codecs, EXIF, image ops, camera, cache)
@@ -41,6 +49,12 @@ target_link_libraries(viewra_core PUBLIC
     WebP::webpdemux
     WebP::libwebpmux
     lunasvg::lunasvg
+    lcms2::lcms2
+    $<IF:$<TARGET_EXISTS:libjpeg-turbo::turbojpeg>,libjpeg-turbo::turbojpeg,libjpeg-turbo::turbojpeg-static>
+    libraw::raw_r
+    ${JXL_LIB}
+    ${JXL_THREADS_LIB}
+    ${JXL_CMS_LIB}
     windowscodecs
     ole32
     shlwapi
@@ -105,11 +119,15 @@ target_link_libraries(Viewra PRIVATE
     viewra_ui
     viewra_win32
     viewra_core
+    $<IF:$<TARGET_EXISTS:mimalloc-static>,mimalloc-static,mimalloc>
     delayimp
 )
 if(MSVC)
     target_link_options(Viewra PRIVATE
         /DELAYLOAD:heif.dll
+        /DELAYLOAD:jxl.dll
+        /DELAYLOAD:jxl_threads.dll
+        /DELAYLOAD:raw_r.dll
         /MANIFEST:NO
     )
 endif()
@@ -129,14 +147,29 @@ target_link_libraries(viewra_tests PRIVATE
     viewra_ui
     viewra_win32
     viewra_core
+    $<IF:$<TARGET_EXISTS:mimalloc-static>,mimalloc-static,mimalloc>
     GTest::gtest_main
     delayimp
 )
 if(MSVC)
-    target_link_options(viewra_tests PRIVATE /DELAYLOAD:heif.dll)
+    target_link_options(viewra_tests PRIVATE
+        /DELAYLOAD:heif.dll
+        /DELAYLOAD:jxl.dll
+        /DELAYLOAD:jxl_threads.dll
+        /DELAYLOAD:raw_r.dll
+    )
 endif()
 
-foreach(_dll heif.dll libde265.dll dav1d.dll libwebp.dll libwebpdemux.dll libwebpmux.dll libsharpyuv.dll lunasvg.dll plutovg.dll)
+foreach(_dll
+    heif.dll libde265.dll dav1d.dll
+    libwebp.dll libwebpdemux.dll libwebpmux.dll libsharpyuv.dll
+    lunasvg.dll plutovg.dll
+    lcms2-2.dll
+    turbojpeg.dll spng.dll
+    jxl.dll jxl_cms.dll jxl_threads.dll brotlicommon.dll brotlidec.dll brotlienc.dll hwy.dll
+    raw_r.dll libz.dll
+    mimalloc.dll mimalloc-redirect.dll
+)
     add_custom_command(TARGET Viewra POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${VCPKG_BIN_DIR}/${_dll}"

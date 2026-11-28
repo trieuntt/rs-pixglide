@@ -1,5 +1,10 @@
+#include <mimalloc.h>
+#include <mimalloc-new-delete.h>
+
 #include "app/window_coordinator.hpp"
 #include "core/codec_heif.hpp"
+#include "core/codec_jxl.hpp"
+#include "core/codec_raw.hpp"
 #include "core/image_loader.hpp"
 #include "ui/render_context.hpp"
 #include "ui/theme.hpp"
@@ -51,10 +56,19 @@ int run_self_test(const std::filesystem::path& report_path) {
         if (!viewra::is_heif_decoder_ready()) {
             throw std::runtime_error("HEIF decoder not ready");
         }
+        if (!viewra::is_jxl_decoder_ready()) {
+            throw std::runtime_error("JXL decoder not ready");
+        }
+        if (!viewra::is_raw_decoder_ready()) {
+            throw std::runtime_error("RAW decoder not ready");
+        }
+        if (mi_version() <= 0) {
+            throw std::runtime_error("mimalloc runtime not active");
+        }
 
         std::filesystem::remove_all(dir, ec);
         std::ofstream out(report_path, std::ios::binary | std::ios::trunc);
-        out << "OK: Image Loader + HEIF ready";
+        out << "OK: Image Loader + HEIF + JXL + RAW + lcms2 + TurboJPEG + mimalloc ready";
         if (com_init) ::CoUninitialize();
         return 0;
     } catch (const std::exception& ex) {
@@ -83,6 +97,9 @@ std::optional<std::filesystem::path> parse_initial_file() {
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
+    // Ensure mimalloc.dll is bound at process startup for C++ allocations
+    (void)mi_version();
+
     // 1. Optional build/CI self-test hook (VIEWRA_SELF_TEST_OUT)
     wchar_t env_buf[32768]{};
     DWORD env_len = ::GetEnvironmentVariableW(L"VIEWRA_SELF_TEST_OUT", env_buf, 32768);

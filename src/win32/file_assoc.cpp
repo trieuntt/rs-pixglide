@@ -117,6 +117,7 @@ std::wstring FileAssociationManager::type_name_for_ext(std::wstring_view ext) {
         {L".png", L"PNG Image"},
         {L".webp", L"WebP Image"},
         {L".avif", L"AVIF Image"},
+        {L".jxl", L"JPEG XL Image"},
         {L".svg", L"SVG Vector Image"},
         {L".bmp", L"BMP Image"},
         {L".tif", L"TIF Image"},
@@ -125,6 +126,16 @@ std::wstring FileAssociationManager::type_name_for_ext(std::wstring_view ext) {
         {L".ico", L"ICO Icon"},
         {L".heic", L"HEIC Image"},
         {L".heif", L"HEIF Image"},
+        {L".dng", L"DNG RAW Image"},
+        {L".cr2", L"Canon CR2 RAW Image"},
+        {L".cr3", L"Canon CR3 RAW Image"},
+        {L".nef", L"Nikon NEF RAW Image"},
+        {L".arw", L"Sony ARW RAW Image"},
+        {L".raf", L"Fujifilm RAF RAW Image"},
+        {L".orf", L"Olympus ORF RAW Image"},
+        {L".rw2", L"Panasonic RW2 RAW Image"},
+        {L".pef", L"Pentax PEF RAW Image"},
+        {L".srw", L"Samsung SRW RAW Image"},
     };
     std::wstring norm = normalize_ext(ext);
     auto it = kNames.find(norm);

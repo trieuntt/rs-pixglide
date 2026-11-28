@@ -1,5 +1,8 @@
 #include "core/image_loader.hpp"
 #include "core/codec_heif.hpp"
+#include "core/codec_jpeg.hpp"
+#include "core/codec_jxl.hpp"
+#include "core/codec_raw.hpp"
 #include "core/codec_svg.hpp"
 #include "core/codec_webp.hpp"
 #include "core/codec_wic.hpp"
@@ -22,6 +25,8 @@ enum class MagicFormat {
     Unknown,
     Heif,
     Webp,
+    Jxl,
+    Raw,
     Svg,
     Jpeg,
     Png,
@@ -36,6 +41,11 @@ MagicFormat sniff_magic(std::span<const uint8_t> bytes, std::wstring_view lower_
         if (std::memcmp(bytes.data(), "RIFF", 4) == 0 && std::memcmp(bytes.data() + 8, "WEBP", 4) == 0) {
             return MagicFormat::Webp;
         }
+        // JPEG XL ISOBMFF container signature
+        static constexpr uint8_t kJxlContainer[12] = {0x00, 0x00, 0x00, 0x0C, 0x4A, 0x58, 0x4C, 0x20, 0x0D, 0x0A, 0x87, 0x0A};
+        if (std::memcmp(bytes.data(), kJxlContainer, 12) == 0) {
+            return MagicFormat::Jxl;
+        }
         if (std::memcmp(bytes.data() + 4, "ftyp", 4) == 0) {
             const char* brand = reinterpret_cast<const char*>(bytes.data() + 8);
             if (std::memcmp(brand, "heic", 4) == 0 || std::memcmp(brand, "heix", 4) == 0 ||
@@ -44,17 +54,25 @@ MagicFormat sniff_magic(std::span<const uint8_t> bytes, std::wstring_view lower_
                 std::memcmp(brand, "avif", 4) == 0 || std::memcmp(brand, "avis", 4) == 0) {
                 return MagicFormat::Heif;
             }
+            if (std::memcmp(brand, "crx ", 4) == 0) {
+                return MagicFormat::Raw; // Canon CR3
+            }
         }
     }
+    if (bytes.size() >= 2 && bytes[0] == 0xFF && bytes[1] == 0x0A) return MagicFormat::Jxl; // Naked JXL codestream
     if (bytes.size() >= 8 && std::memcmp(bytes.data(), "\x89PNG\r\n\x1A\n", 8) == 0) return MagicFormat::Png;
     if (bytes.size() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF) return MagicFormat::Jpeg;
     if (bytes.size() >= 6 && (std::memcmp(bytes.data(), "GIF87a", 6) == 0 || std::memcmp(bytes.data(), "GIF89a", 6) == 0)) return MagicFormat::Gif;
     if (bytes.size() >= 2 && bytes[0] == 'B' && bytes[1] == 'M') return MagicFormat::Bmp;
+    // Check Camera RAW extensions BEFORE generic TIFF magic, because DNG/CR2/NEF/ARW/ORF/RW2/PEF/SRW use TIFF headers!
+    if (is_raw_extension(lower_ext)) return MagicFormat::Raw;
+    if (bytes.size() >= 16 && std::memcmp(bytes.data(), "FUJIFILMCCD-RAW ", 16) == 0) return MagicFormat::Raw;
     if (bytes.size() >= 4 && ((bytes[0] == 'I' && bytes[1] == 'I' && bytes[2] == 42 && bytes[3] == 0) ||
                               (bytes[0] == 'M' && bytes[1] == 'M' && bytes[2] == 0 && bytes[3] == 42))) return MagicFormat::Tiff;
     if (bytes.size() >= 4 && bytes[0] == 0 && bytes[1] == 0 && bytes[2] == 1 && bytes[3] == 0) return MagicFormat::Ico;
 
     if (lower_ext == L".svg") return MagicFormat::Svg;
+    if (lower_ext == L".jxl") return MagicFormat::Jxl;
     if (lower_ext == L".heic" || lower_ext == L".heif" || lower_ext == L".avif") return MagicFormat::Heif;
     if (lower_ext == L".webp") return MagicFormat::Webp;
     return MagicFormat::Unknown;
@@ -333,7 +351,67 @@ LoadedImage load_image_sync(const std::filesystem::path& path) {
         return out;
     }
 
-    // Default: WIC (JPEG, PNG, BMP, TIFF, GIF, ICO)
+    if (magic == MagicFormat::Jxl) {
+        auto jxl = decode_jxl_memory(bytes);
+        if (!jxl.error.empty() || jxl.image.empty()) {
+            out.error = jxl.error.empty() ? "Unable to open JPEG XL image." : jxl.error;
+            return out;
+        }
+        meta.width = jxl.image.width;
+        meta.height = jxl.image.height;
+        meta.image_format = "JXL";
+        meta.color_mode = std::move(jxl.color_mode);
+        meta.is_animated = jxl.is_animated;
+        meta.exif_info = std::move(jxl.exif_info);
+        if (meta.is_animated) {
+            bool complete = false;
+            out.anim_frames = decode_jxl_animation_frames(bytes, kAnimFrameCacheMaxBytes, &complete);
+            out.anim_frames_complete = complete;
+            out.raw_bytes = std::move(bytes);
+        }
+        out.image = std::move(jxl.image);
+        out.metadata = std::move(meta);
+        return out;
+    }
+
+    if (magic == MagicFormat::Raw) {
+        auto raw = decode_raw_memory(bytes, lower_ext);
+        if (!raw.error.empty() || raw.image.empty()) {
+            out.error = raw.error.empty() ? "Unable to open RAW image." : raw.error;
+            return out;
+        }
+        meta.width = raw.image.width;
+        meta.height = raw.image.height;
+        meta.image_format = std::move(raw.image_format);
+        meta.color_mode = std::move(raw.color_mode);
+        meta.is_animated = false;
+        meta.exif_info = std::move(raw.exif_info);
+        out.image = std::move(raw.image);
+        out.metadata = std::move(meta);
+        return out;
+    }
+
+    if (magic == MagicFormat::Jpeg) {
+        auto jpeg = decode_jpeg_memory(bytes);
+        if (!jpeg.fallback_to_wic && jpeg.error.empty() && !jpeg.image.empty()) {
+            meta.width = jpeg.image.width;
+            meta.height = jpeg.image.height;
+            meta.image_format = "JPEG";
+            meta.color_mode = std::move(jpeg.color_mode);
+            meta.is_animated = false;
+            meta.exif_info = std::move(jpeg.exif_info);
+            out.image = std::move(jpeg.image);
+            out.metadata = std::move(meta);
+            return out;
+        }
+        if (!jpeg.fallback_to_wic && !jpeg.error.empty()) {
+            out.error = jpeg.error;
+            return out;
+        }
+        // Fallback to WIC for CMYK / exotic JPEG encodings
+    }
+
+    // Default: WIC (PNG, BMP, TIFF, GIF, ICO, and CMYK JPEG fallback)
     auto wic = decode_wic_memory(bytes, lower_ext);
     if (!wic.error.empty() || wic.image.empty()) {
         out.error = wic.error.empty() ? "Unable to open image." : wic.error;
@@ -365,6 +443,9 @@ std::vector<AnimationFrame> decode_animation_frames(
     auto magic = sniff_magic(raw_bytes, to_lower_ascii(ext_hint));
     if (magic == MagicFormat::Webp) {
         return decode_webp_animation_frames(raw_bytes, max_total_bytes, out_complete);
+    }
+    if (magic == MagicFormat::Jxl) {
+        return decode_jxl_animation_frames(raw_bytes, max_total_bytes, out_complete);
     }
     return decode_gif_animation_frames(raw_bytes, max_total_bytes, out_complete);
 }
@@ -436,7 +517,12 @@ std::pair<bool, std::string> save_image_to_path(
                     extract_webp_metadata_only(src_bytes, raw_icc, exif_tiff);
                 } else if (smagic == MagicFormat::Heif) {
                     extract_heif_metadata_only(src_bytes, raw_icc, exif_tiff);
-                } else if (smagic != MagicFormat::Svg) {
+                } else if (smagic == MagicFormat::Jxl) {
+                    extract_jxl_metadata_only(src_bytes, raw_icc, exif_tiff);
+                } else if (smagic == MagicFormat::Jpeg) {
+                    raw_icc = extract_jpeg_icc_profile(src_bytes);
+                    exif_tiff = extract_jpeg_exif_raw(src_bytes);
+                } else if (smagic != MagicFormat::Svg && smagic != MagicFormat::Raw) {
                     extract_wic_metadata_only(src_bytes, src_ext, raw_icc, exif_tiff);
                 }
                 if (is_srgb_icc_profile(raw_icc)) {
@@ -451,6 +537,8 @@ std::pair<bool, std::string> save_image_to_path(
     bool ok = false;
     if (lower_ext == L".webp") {
         ok = encode_webp_bytes(img, false, quality, icc_srgb, exif_tiff, encoded, err);
+    } else if (lower_ext == L".jpg" || lower_ext == L".jpeg" || lower_ext == L".jfif") {
+        ok = encode_jpeg_bytes(img, quality, icc_srgb, exif_tiff, encoded, err);
     } else {
         ok = encode_wic_bytes(img, lower_ext, quality, icc_srgb, exif_tiff, encoded, err);
     }
@@ -497,17 +585,19 @@ std::pair<bool, std::string> save_rotation_lossless(
     // Dispatch by actual file magic bytes so misnamed files are handled safely without format corruption
     const MagicFormat magic = sniff_magic(bytes, lower_ext);
 
-    // 1. JPEG: lossless EXIF Orientation patch only
+    // 1. JPEG: true lossless DCT block rotation via TurboJPEG (TJXOPT_PERFECT),
+    // with automatic lossless EXIF Orientation patch fallback for non-MCU-aligned dimensions.
     if (magic == MagicFormat::Jpeg) {
-        std::vector<uint8_t> patched;
+        std::vector<uint8_t> rotated;
         std::string err;
-        if (!patch_jpeg_exif_orientation(bytes, steps, patched, err)) {
+        bool used_dct = false;
+        if (!rotate_jpeg_lossless_dct(bytes, steps, rotated, err, &used_dct)) {
             return {false, "Could not save JPEG rotation: " + err};
         }
-        if (!write_file_atomic(path, L".viewra_rot_", patched, err)) {
+        if (!write_file_atomic(path, L".viewra_rot_", rotated, err)) {
             return {false, "Could not save JPEG rotation: " + err};
         }
-        return {true, "Saved rotation losslessly (EXIF updated)."};
+        return {true, used_dct ? "Saved rotation losslessly (DCT)." : "Saved rotation losslessly (EXIF updated)."};
     }
 
     // 2. Lossless raster formats: PNG, BMP, single-page TIFF, static WEBP

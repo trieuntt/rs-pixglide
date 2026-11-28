@@ -91,9 +91,10 @@ struct LoadedImage {
     bool anim_frames_complete = false;
 };
 
-inline constexpr std::array<std::wstring_view, 14> kSupportedExtensions = {
-    L".jpg", L".jpeg", L".jfif", L".png", L".webp", L".avif", L".svg",
+inline constexpr std::array<std::wstring_view, 25> kSupportedExtensions = {
+    L".jpg", L".jpeg", L".jfif", L".png", L".webp", L".avif", L".jxl", L".svg",
     L".bmp", L".tif",  L".tiff", L".gif", L".ico",  L".heic", L".heif",
+    L".dng", L".cr2",  L".cr3",  L".nef", L".arw",  L".raf",  L".orf", L".rw2", L".pef", L".srw",
 };
 
 inline constexpr std::array<std::wstring_view, 10> kWritableOverwriteExtensions = {

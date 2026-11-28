@@ -97,7 +97,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "startmenuicon"; Description: "Create a &Start Menu shortcut"; GroupDescription: "Shortcuts:"
 Name: "desktopicon"; Description: "Create a &Desktop shortcut"; GroupDescription: "Shortcuts:"; Flags: unchecked
-Name: "associate"; Description: "Register &File Associations && Windows Default Apps (14 image formats)"; GroupDescription: "Windows Integration:"
+Name: "associate"; Description: "Register &File Associations && Windows Default Apps (25 image formats)"; GroupDescription: "Windows Integration:"
 Name: "openwith"; Description: "Add {#MyAppName} to Explorer '&Open with' menu"; GroupDescription: "Windows Integration:"
 
 [Files]
@@ -143,13 +143,14 @@ Root: HKA; Subkey: "Software\Classes\Applications\{#MyAppExeName}\shell\open"; V
 Root: HKA; Subkey: "Software\Classes\Applications\{#MyAppExeName}\shell\open"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\{#MyAppExeName},0"; Flags: uninsdeletekey; Tasks: openwith
 Root: HKA; Subkey: "Software\Classes\Applications\{#MyAppExeName}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Flags: uninsdeletekey; Tasks: openwith
 
-; Per-format registrations (14 supported image formats)
+; Per-format registrations (25 supported image formats)
 #emit RegisterImageFormat(".jpg",  "jpg",  "JPG Image")
 #emit RegisterImageFormat(".jpeg", "jpeg", "JPEG Image")
 #emit RegisterImageFormat(".jfif", "jfif", "JFIF Image")
 #emit RegisterImageFormat(".png",  "png",  "PNG Image")
 #emit RegisterImageFormat(".webp", "webp", "WebP Image")
 #emit RegisterImageFormat(".avif", "avif", "AVIF Image")
+#emit RegisterImageFormat(".jxl",  "jxl",  "JPEG XL Image")
 #emit RegisterImageFormat(".svg",  "svg",  "SVG Vector Image")
 #emit RegisterImageFormat(".bmp",  "bmp",  "BMP Image")
 #emit RegisterImageFormat(".tif",  "tif",  "TIF Image")
@@ -158,6 +159,16 @@ Root: HKA; Subkey: "Software\Classes\Applications\{#MyAppExeName}\shell\open\com
 #emit RegisterImageFormat(".ico",  "ico",  "ICO Icon")
 #emit RegisterImageFormat(".heic", "heic", "HEIC Image")
 #emit RegisterImageFormat(".heif", "heif", "HEIF Image")
+#emit RegisterImageFormat(".dng",  "dng",  "DNG RAW Image")
+#emit RegisterImageFormat(".cr2",  "cr2",  "Canon CR2 RAW Image")
+#emit RegisterImageFormat(".cr3",  "cr3",  "Canon CR3 RAW Image")
+#emit RegisterImageFormat(".nef",  "nef",  "Nikon NEF RAW Image")
+#emit RegisterImageFormat(".arw",  "arw",  "Sony ARW RAW Image")
+#emit RegisterImageFormat(".raf",  "raf",  "Fujifilm RAF RAW Image")
+#emit RegisterImageFormat(".orf",  "orf",  "Olympus ORF RAW Image")
+#emit RegisterImageFormat(".rw2",  "rw2",  "Panasonic RW2 RAW Image")
+#emit RegisterImageFormat(".pef",  "pef",  "Pentax PEF RAW Image")
+#emit RegisterImageFormat(".srw",  "srw",  "Samsung SRW RAW Image")
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
@@ -167,14 +178,17 @@ Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChang
 // if they still point to this uninstalled executable path, so Explorer has no dead entries.
 procedure CleanupStaleUserShellEntries();
 var
-  Exts: array[0..13] of string;
+  Exts: array[0..24] of string;
   I: Integer;
   Ext, Suffix, ProgId, Cmd, ExpectedExe, CurDefault: string;
 begin
   Exts[0]  := '.jpg';  Exts[1]  := '.jpeg'; Exts[2]  := '.jfif'; Exts[3]  := '.png';
-  Exts[4]  := '.webp'; Exts[5]  := '.avif'; Exts[6]  := '.svg';  Exts[7]  := '.bmp';
-  Exts[8]  := '.tif';  Exts[9]  := '.tiff'; Exts[10] := '.gif';  Exts[11] := '.ico';
-  Exts[12] := '.heic'; Exts[13] := '.heif';
+  Exts[4]  := '.webp'; Exts[5]  := '.avif'; Exts[6]  := '.jxl';  Exts[7]  := '.svg';
+  Exts[8]  := '.bmp';  Exts[9]  := '.tif';  Exts[10] := '.tiff'; Exts[11] := '.gif';
+  Exts[12] := '.ico';  Exts[13] := '.heic'; Exts[14] := '.heif'; Exts[15] := '.dng';
+  Exts[16] := '.cr2';  Exts[17] := '.cr3';  Exts[18] := '.nef';  Exts[19] := '.arw';
+  Exts[20] := '.raf';  Exts[21] := '.orf';  Exts[22] := '.rw2';  Exts[23] := '.pef';
+  Exts[24] := '.srw';
 
   ExpectedExe := AnsiLowercase(ExpandConstant('{app}\{#MyAppExeName}'));
 

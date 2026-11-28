@@ -35,6 +35,20 @@ for %%D in (
     libsharpyuv.dll
     lunasvg.dll
     plutovg.dll
+    lcms2-2.dll
+    turbojpeg.dll
+    spng.dll
+    jxl.dll
+    jxl_cms.dll
+    jxl_threads.dll
+    brotlicommon.dll
+    brotlidec.dll
+    brotlienc.dll
+    hwy.dll
+    raw_r.dll
+    libz.dll
+    mimalloc.dll
+    mimalloc-redirect.dll
 ) do (
     if not exist "%BUILD_DIR%\%%D" (
         echo ERROR: Missing codec DLL "%BUILD_DIR%\%%D"

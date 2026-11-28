@@ -24,5 +24,25 @@ Viewra dynamically links the following open-source libraries as separate DLLs
    License: MIT
    Source: https://github.com/sammycage/lunasvg
 
-6. Microsoft Visual C++ 2022 Redistributable CRT (vcruntime140.dll, vcruntime140_1.dll, msvcp140.dll, etc.)
-   Copyright (c) Microsoft Corporation. Redistributed under the Visual Studio 2022 License Terms.
+6. Little CMS 2 (lcms2-2.dll) - ICC v2/v4 color management engine
+   License: MIT
+   Source: https://github.com/mm2/Little-CMS
+
+7. libjpeg-turbo (turbojpeg.dll) & libspng (spng.dll) - SIMD-accelerated JPEG codec & lossless DCT transform
+   License: BSD-3-Clause AND IJG (libjpeg-turbo), BSD-2-Clause (libspng)
+   Source: https://libjpeg-turbo.org/
+
+8. libjxl (jxl.dll, jxl_cms.dll, jxl_threads.dll), Brotli (brotli*.dll), Highway (hwy.dll)
+   License: BSD-3-Clause / MIT / Apache-2.0
+   Source: https://github.com/libjxl/libjxl
+
+9. LibRaw (raw_r.dll) & zlib (libz.dll) - Camera RAW decoder
+   License: LGPL-2.1-only OR CDDL-1.0 (LibRaw), Zlib (zlib)
+   Source: https://www.libraw.org/
+
+10. mimalloc (mimalloc.dll, mimalloc-redirect.dll) - Compact general-purpose allocator
+    License: MIT
+    Source: https://github.com/microsoft/mimalloc
+
+11. Microsoft Visual C++ 2022 Redistributable CRT (vcruntime140.dll, vcruntime140_1.dll, msvcp140.dll, etc.)
+    Copyright (c) Microsoft Corporation. Redistributed under the Visual Studio 2022 License Terms.
