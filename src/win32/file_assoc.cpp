@@ -56,39 +56,41 @@ void delete_reg_tree(const std::wstring& key_path) {
 }
 
 bool query_reg_sz(const std::wstring& key_path, const std::wstring& value_name, std::wstring& out) {
-    UniqueHKey key;
-    if (::RegOpenKeyExW(HKEY_CURRENT_USER, key_path.c_str(), 0, KEY_READ, key.put()) != ERROR_SUCCESS) {
-        return false;
-    }
-    DWORD type = 0;
     DWORD bytes = 0;
-    if (::RegQueryValueExW(key.get(), value_name.c_str(), nullptr, &type, nullptr, &bytes) != ERROR_SUCCESS) {
+    if (::RegGetValueW(
+            HKEY_CURRENT_USER, key_path.c_str(), value_name.c_str(),
+            RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND,
+            nullptr, nullptr, &bytes) != ERROR_SUCCESS) {
         return false;
     }
-    if (type != REG_SZ && type != REG_EXPAND_SZ) return false;
     if (bytes == 0) {
         out.clear();
         return true;
     }
-    out.resize(bytes / sizeof(wchar_t));
-    if (::RegQueryValueExW(key.get(), value_name.c_str(), nullptr, &type, reinterpret_cast<LPBYTE>(out.data()), &bytes) != ERROR_SUCCESS) {
+    out.resize((bytes + sizeof(wchar_t) - 1) / sizeof(wchar_t), L'\0');
+    DWORD buf_bytes = static_cast<DWORD>(out.size() * sizeof(wchar_t));
+    if (::RegGetValueW(
+            HKEY_CURRENT_USER, key_path.c_str(), value_name.c_str(),
+            RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND,
+            nullptr, out.data(), &buf_bytes) != ERROR_SUCCESS) {
         return false;
     }
+    out.resize(buf_bytes / sizeof(wchar_t));
     while (!out.empty() && out.back() == L'\0') out.pop_back();
     return true;
 }
 
-bool reg_value_exists(const std::wstring& key_path, const std::wstring& value_name) {
+bool reg_value_exists(HKEY hive, const std::wstring& key_path, const std::wstring& value_name) {
     UniqueHKey key;
-    if (::RegOpenKeyExW(HKEY_CURRENT_USER, key_path.c_str(), 0, KEY_READ, key.put()) != ERROR_SUCCESS) {
+    if (::RegOpenKeyExW(hive, key_path.c_str(), 0, KEY_READ, key.put()) != ERROR_SUCCESS) {
         return false;
     }
     return ::RegQueryValueExW(key.get(), value_name.c_str(), nullptr, nullptr, nullptr, nullptr) == ERROR_SUCCESS;
 }
 
-bool reg_key_exists(const std::wstring& key_path) {
+bool reg_key_exists(HKEY hive, const std::wstring& key_path) {
     UniqueHKey key;
-    return ::RegOpenKeyExW(HKEY_CURRENT_USER, key_path.c_str(), 0, KEY_READ, key.put()) == ERROR_SUCCESS;
+    return ::RegOpenKeyExW(hive, key_path.c_str(), 0, KEY_READ, key.put()) == ERROR_SUCCESS;
 }
 
 } // namespace
@@ -128,7 +130,9 @@ std::wstring FileAssociationManager::type_name_for_ext(std::wstring_view ext) {
     auto it = kNames.find(norm);
     if (it != kNames.end()) return it->second;
     std::wstring upper = norm.size() > 1 ? norm.substr(1) : L"IMAGE";
-    for (wchar_t& c : upper) c = static_cast<wchar_t>(std::towupper(c));
+    for (wchar_t& c : upper) {
+        if (c >= L'a' && c <= L'z') c = static_cast<wchar_t>(c - L'a' + L'A');
+    }
     return upper + L" Image";
 }
 
@@ -145,6 +149,9 @@ std::pair<std::vector<std::wstring>, std::vector<std::wstring>> FileAssociationM
     const std::vector<std::wstring>& associated_extensions,
     const std::vector<std::wstring>& open_with_extensions
 ) {
+    if (exe_path_.empty()) {
+        return {{}, {}};
+    }
     auto assoc_list = normalize_ext_list(associated_extensions);
     auto ow_list = normalize_ext_list(open_with_extensions);
     std::set<std::wstring> assoc_set(assoc_list.begin(), assoc_list.end());
@@ -255,35 +262,46 @@ std::pair<std::set<std::wstring>, std::set<std::wstring>> FileAssociationManager
     std::set<std::wstring> associated;
     std::set<std::wstring> open_with;
 
+    // Also inspect HKLM when using default Classes root so All-Users Inno Setup installs show up accurately
+    const bool check_hklm = manage_registered_apps_;
+
     for (std::wstring_view ext_sv : kSupportedExtensions) {
         std::wstring ext(ext_sv);
         std::wstring owp_key = classes_root_ + L"\\" + ext + L"\\OpenWithProgids";
-        if (reg_value_exists(owp_key, prog_id_for_ext(ext)) || reg_value_exists(owp_key, prog_id_)) {
+        const std::wstring ext_pid = prog_id_for_ext(ext);
+        if (reg_value_exists(HKEY_CURRENT_USER, owp_key, ext_pid) ||
+            reg_value_exists(HKEY_CURRENT_USER, owp_key, prog_id_) ||
+            (check_hklm && (reg_value_exists(HKEY_LOCAL_MACHINE, owp_key, ext_pid) ||
+                            reg_value_exists(HKEY_LOCAL_MACHINE, owp_key, prog_id_)))) {
             associated.insert(ext);
         }
         std::wstring owl_key = classes_root_ + L"\\" + ext + L"\\OpenWithList\\" + app_key_name_;
-        if (reg_key_exists(owl_key)) {
+        if (reg_key_exists(HKEY_CURRENT_USER, owl_key) ||
+            (check_hklm && reg_key_exists(HKEY_LOCAL_MACHINE, owl_key))) {
             open_with.insert(ext);
         }
     }
 
-    // Legacy SupportedTypes check
-    std::wstring st_key = classes_root_ + L"\\Applications\\" + app_key_name_ + L"\\SupportedTypes";
-    UniqueHKey key;
-    if (::RegOpenKeyExW(HKEY_CURRENT_USER, st_key.c_str(), 0, KEY_READ, key.put()) == ERROR_SUCCESS) {
-        DWORD idx = 0;
-        wchar_t name_buf[256]{};
-        for (;;) {
-            DWORD name_len = 256;
-            if (::RegEnumValueW(key.get(), idx++, name_buf, &name_len, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) {
-                break;
-            }
-            std::wstring ext = normalize_ext(std::wstring_view(name_buf, name_len));
-            if (is_supported_extension(ext)) {
-                open_with.insert(ext);
+    auto scan_supported_types = [&](HKEY hive) {
+        std::wstring st_key = classes_root_ + L"\\Applications\\" + app_key_name_ + L"\\SupportedTypes";
+        UniqueHKey key;
+        if (::RegOpenKeyExW(hive, st_key.c_str(), 0, KEY_READ, key.put()) == ERROR_SUCCESS) {
+            DWORD idx = 0;
+            wchar_t name_buf[256]{};
+            for (;;) {
+                DWORD name_len = 256;
+                if (::RegEnumValueW(key.get(), idx++, name_buf, &name_len, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) {
+                    break;
+                }
+                std::wstring ext = normalize_ext(std::wstring_view(name_buf, name_len));
+                if (is_supported_extension(ext)) {
+                    open_with.insert(ext);
+                }
             }
         }
-    }
+    };
+    scan_supported_types(HKEY_CURRENT_USER);
+    if (check_hklm) scan_supported_types(HKEY_LOCAL_MACHINE);
 
     return {associated, open_with};
 }
@@ -294,12 +312,19 @@ std::vector<std::wstring> FileAssociationManager::get_extensions_overridden_by_u
     if (!manage_registered_apps_) return {};
     std::vector<std::wstring> overridden;
     for (const auto& ext : normalize_ext_list(extensions)) {
-        std::wstring uc_key = std::wstring(kExplorerFileExtsPath) + L"\\" + ext + L"\\UserChoice";
         std::wstring pid;
-        if (!query_reg_sz(uc_key, L"ProgId", pid)) {
-            if (!query_reg_sz(uc_key, L"Progid", pid)) continue;
+        // Windows 11 24H2+ uses UserChoiceLatest\ProgId before legacy UserChoice
+        std::wstring ucl_key = std::wstring(kExplorerFileExtsPath) + L"\\" + ext + L"\\UserChoiceLatest\\ProgId";
+        if (!query_reg_sz(ucl_key, L"ProgId", pid) || pid.empty()) {
+            std::wstring uc_key = std::wstring(kExplorerFileExtsPath) + L"\\" + ext + L"\\UserChoice";
+            if (!query_reg_sz(uc_key, L"ProgId", pid)) {
+                if (!query_reg_sz(uc_key, L"Progid", pid)) continue;
+            }
         }
-        if (!pid.empty() && pid != prog_id_ && pid != prog_id_for_ext(ext)) {
+        const std::wstring ext_pid = prog_id_for_ext(ext);
+        if (!pid.empty() &&
+            ::_wcsicmp(pid.c_str(), prog_id_.c_str()) != 0 &&
+            ::_wcsicmp(pid.c_str(), ext_pid.c_str()) != 0) {
             overridden.push_back(ext);
         }
     }

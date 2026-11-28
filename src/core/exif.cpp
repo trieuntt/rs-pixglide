@@ -114,7 +114,8 @@ std::string read_ascii_tag(std::span<const uint8_t> tiff, size_t entry_off, uint
     return trim_exif_str(std::move(s));
 }
 
-std::optional<double> read_rational_tag(std::span<const uint8_t> tiff, size_t entry_off, uint16_t type, bool le) {
+std::optional<double> read_rational_tag(std::span<const uint8_t> tiff, size_t entry_off, uint16_t type, uint32_t count, bool le) {
+    if (count == 0) return std::nullopt;
     size_t data_off = static_cast<size_t>(read_u32(tiff, entry_off + 8, le));
     if (data_off + 8 > tiff.size()) return std::nullopt;
     if (type == kTypeRational) {
@@ -200,10 +201,10 @@ void parse_ifd(std::span<const uint8_t> tiff, size_t ifd_off, bool le, ParsedRaw
                 }
                 break;
             case kTagExposureTime:
-                out.exposure = read_rational_tag(tiff, pos, type, le);
+                out.exposure = read_rational_tag(tiff, pos, type, count, le);
                 break;
             case kTagFNumber:
-                out.f_number = read_rational_tag(tiff, pos, type, le);
+                out.f_number = read_rational_tag(tiff, pos, type, count, le);
                 break;
             case kTagIsoSpeed:
             case kTagPhotographicSensitivity:
@@ -212,7 +213,7 @@ void parse_ifd(std::span<const uint8_t> tiff, size_t ifd_off, bool le, ParsedRaw
                 }
                 break;
             case kTagFocalLength:
-                out.focal_length = read_rational_tag(tiff, pos, type, le);
+                out.focal_length = read_rational_tag(tiff, pos, type, count, le);
                 break;
             default:
                 break;
@@ -349,14 +350,14 @@ ExifData parse_exif_tiff(std::span<const uint8_t> bytes) {
     }
 
     char buf[64]{};
-    if (raw.exposure.has_value() && *raw.exposure > 0.0) {
-        if (*raw.exposure < 1.0) {
+    if (raw.exposure.has_value() && std::isfinite(*raw.exposure) && *raw.exposure > 0.0) {
+        if (*raw.exposure >= 1e-6 && *raw.exposure < 1.0) {
             long long denom = std::llround(1.0 / *raw.exposure);
             if (denom > 0) {
                 std::snprintf(buf, sizeof(buf), "1/%lld s", denom);
                 result.summary.push_back({"Exposure", buf});
             }
-        } else {
+        } else if (*raw.exposure >= 1.0) {
             std::snprintf(buf, sizeof(buf), "%.2f s", *raw.exposure);
             result.summary.push_back({"Exposure", buf});
         }
@@ -445,13 +446,17 @@ bool patch_jpeg_exif_orientation(
                         }
                     }
 
-                    // Case 2: Valid APP1 exists without Orientation tag -> append a new IFD0 block at end of TIFF
+                    // Case 2: Valid APP1 exists without Orientation tag -> append a new word-aligned IFD0 block at end of TIFF
                     // (keeps all existing offset references inside the TIFF 100% valid!).
-                    const size_t new_ifd0_off = tiff_size;
+                    const size_t align_pad = (tiff_size & 1u);
+                    const size_t new_ifd0_off = tiff_size + align_pad;
                     const size_t new_ifd0_size = 2 + static_cast<size_t>(num_entries + 1) * 12 + 4;
-                    const size_t new_payload_size = app1->payload_size + new_ifd0_size;
-                    if (new_payload_size + 2 <= 65535 &&
-                        static_cast<size_t>(ifd0_off) + 2 + static_cast<size_t>(num_entries) * 12 + 4 <= tiff_size) {
+                    const size_t new_payload_size = app1->payload_size + align_pad + new_ifd0_size;
+                    if (static_cast<size_t>(ifd0_off) + 2 + static_cast<size_t>(num_entries) * 12 + 4 <= tiff_size) {
+                        if (new_payload_size + 2 > 65535) {
+                            error = "EXIF APP1 segment is too large to add Orientation tag without losing metadata.";
+                            return false;
+                        }
                         std::vector<uint8_t> new_tiff(tiff.begin(), tiff.end());
                         // Copy original entries and insert Orientation in ascending tag order
                         struct RawEntry { uint16_t tag; uint8_t bytes[12]; };
@@ -487,7 +492,7 @@ bool patch_jpeg_exif_orientation(
                         write_u32(&new_tiff[new_ifd0_off + 2 + entries.size() * 12], next_ifd_ptr, is_le);
 
                         out_jpeg.clear();
-                        out_jpeg.reserve(jpeg_bytes.size() + new_ifd0_size);
+                        out_jpeg.reserve(jpeg_bytes.size() + align_pad + new_ifd0_size);
                         out_jpeg.insert(out_jpeg.end(), jpeg_bytes.begin(), jpeg_bytes.begin() + app1->marker_offset);
                         out_jpeg.push_back(0xFF);
                         out_jpeg.push_back(0xE1);
@@ -506,16 +511,31 @@ bool patch_jpeg_exif_orientation(
         }
     }
 
-    // Case 3: No valid EXIF APP1 present -> insert clean minimal APP1 right after SOI (FF D8)
+    // Case 3: No valid EXIF APP1 present -> insert clean minimal APP1 after SOI (and any JFIF APP0)
     const int new_orient = rotate_orientation_tag(1, steps);
     auto min_app1 = build_minimal_exif_app1(new_orient);
+    const size_t ins_off = jpeg_app1_insert_offset(jpeg_bytes);
     out_jpeg.clear();
     out_jpeg.reserve(jpeg_bytes.size() + min_app1.size());
-    out_jpeg.push_back(0xFF);
-    out_jpeg.push_back(0xD8);
+    out_jpeg.insert(out_jpeg.end(), jpeg_bytes.begin(), jpeg_bytes.begin() + ins_off);
     out_jpeg.insert(out_jpeg.end(), min_app1.begin(), min_app1.end());
-    out_jpeg.insert(out_jpeg.end(), jpeg_bytes.begin() + 2, jpeg_bytes.end());
+    out_jpeg.insert(out_jpeg.end(), jpeg_bytes.begin() + ins_off, jpeg_bytes.end());
     return true;
+}
+
+size_t jpeg_app1_insert_offset(std::span<const uint8_t> jpeg_bytes) noexcept {
+    if (jpeg_bytes.size() < 2 || jpeg_bytes[0] != 0xFF || jpeg_bytes[1] != 0xD8) {
+        return 0;
+    }
+    size_t pos = 2;
+    // Preserve JFIF 1.02 ordering: keep APP0 (FF E0) immediately after SOI
+    if (pos + 4 <= jpeg_bytes.size() && jpeg_bytes[pos] == 0xFF && jpeg_bytes[pos + 1] == 0xE0) {
+        uint16_t seg_len = static_cast<uint16_t>((static_cast<uint16_t>(jpeg_bytes[pos + 2]) << 8) | jpeg_bytes[pos + 3]);
+        if (seg_len >= 2 && pos + 2 + seg_len <= jpeg_bytes.size()) {
+            pos += 2 + static_cast<size_t>(seg_len);
+        }
+    }
+    return pos;
 }
 
 std::vector<uint8_t> normalize_exif_orientation_to_1(std::span<const uint8_t> tiff_bytes) {

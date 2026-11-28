@@ -7,6 +7,7 @@ namespace {
 
 constexpr wchar_t kCoordMsgClass[] = L"ViewraCoordinatorMsgWindow";
 constexpr UINT kMsgIpcOpen = WM_APP + 100;
+constexpr UINT kMsgWindowClosed = WM_APP + 101;
 
 struct IpcOpenPayload {
     std::optional<std::filesystem::path> path;
@@ -54,10 +55,16 @@ LRESULT CALLBACK WindowCoordinator::msg_wnd_proc(HWND hwnd, UINT msg, WPARAM wp,
     } else {
         self = reinterpret_cast<WindowCoordinator*>(::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     }
-    if (self && msg == kMsgIpcOpen) {
-        std::unique_ptr<IpcOpenPayload> payload(reinterpret_cast<IpcOpenPayload*>(lp));
-        if (payload) self->open_window(payload->path);
-        return 0;
+    if (self) {
+        if (msg == kMsgIpcOpen) {
+            std::unique_ptr<IpcOpenPayload> payload(reinterpret_cast<IpcOpenPayload*>(lp));
+            if (payload) self->open_window(payload->path);
+            return 0;
+        }
+        if (msg == kMsgWindowClosed) {
+            self->on_window_closed(reinterpret_cast<ui::MainWindow*>(lp));
+            return 0;
+        }
     }
     return ::DefWindowProcW(hwnd, msg, wp, lp);
 }
@@ -77,16 +84,26 @@ bool WindowCoordinator::start_server() {
 }
 
 void WindowCoordinator::open_window(const std::optional<std::filesystem::path>& file_path) {
-    // Reuse lone empty window when given an image
-    if (file_path.has_value() && windows_.size() == 1 && windows_[0]->is_empty_window()) {
+    // Reuse lone empty window ONLY if it is enabled (not currently blocked by a modal dialog)
+    if (file_path.has_value() && windows_.size() == 1 &&
+        windows_[0]->is_empty_window() &&
+        windows_[0]->hwnd() && ::IsWindowEnabled(windows_[0]->hwnd())) {
         windows_[0]->open_image(*file_path);
         windows_[0]->bring_to_front();
         return;
     }
 
+    HWND coord_hwnd = msg_hwnd_;
     auto win = std::make_unique<ui::MainWindow>(
         rc_, settings_, theme_mgr_, file_assoc_, &shared_pool_,
-        [this](ui::MainWindow* closed) { on_window_closed(closed); });
+        [this, coord_hwnd](ui::MainWindow* closed) {
+            // Defer deletion until MainWindow::handle_message has completely unwound (zero UAF!)
+            if (coord_hwnd && ::IsWindow(coord_hwnd)) {
+                ::PostMessageW(coord_hwnd, kMsgWindowClosed, 0, reinterpret_cast<LPARAM>(closed));
+            } else {
+                on_window_closed(closed);
+            }
+        });
     if (!win->create_and_show()) return;
 
     ui::MainWindow* raw = win.get();
@@ -115,9 +132,29 @@ void WindowCoordinator::shutdown() {
         ipc_server_->stop();
         ipc_server_.reset();
     }
+
+    // Destroy any remaining live HWNDs cleanly before clearing unique_ptrs
+    std::vector<HWND> live_hwnds;
+    for (const auto& w : windows_) {
+        if (w && w->hwnd() && ::IsWindow(w->hwnd())) {
+            live_hwnds.push_back(w->hwnd());
+        }
+    }
+    for (HWND h : live_hwnds) {
+        if (::IsWindow(h)) {
+            ::DestroyWindow(h);
+        }
+    }
     windows_.clear();
     shared_pool_.shutdown();
+
     if (msg_hwnd_) {
+        // Drain any queued IPC open payloads to avoid leaks
+        MSG m{};
+        while (::PeekMessageW(&m, msg_hwnd_, kMsgIpcOpen, kMsgIpcOpen, PM_REMOVE)) {
+            delete reinterpret_cast<IpcOpenPayload*>(m.lParam);
+        }
+        ::SetWindowLongPtrW(msg_hwnd_, GWLP_USERDATA, 0);
         ::DestroyWindow(msg_hwnd_);
         msg_hwnd_ = nullptr;
     }

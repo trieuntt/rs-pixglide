@@ -15,24 +15,30 @@
 namespace viewra::ui {
 
 // GPU-accelerated Direct2D 1.3 image viewport with inertial log-space zoom, sub-pixel pan,
-// nearest-neighbor >=400% mode, and in-memory GIF/WebP animation playback (zero disk file lock).
+// O(1) GPU matrix visual rotation, nearest-neighbor >=400% mode, and off-UI-thread pre-decoded animations.
 class ImageCanvas {
 public:
     void set_bounds(D2D1_RECT_F rect);
     [[nodiscard]] D2D1_RECT_F bounds() const noexcept { return bounds_; }
 
-    void set_image(ID2D1DeviceContext5* dc, const RenderContext& rc, const ImageBuffer& buf, bool reset_view = true);
+    void set_image(
+        ID2D1DeviceContext5* dc,
+        const RenderContext& rc,
+        const ImageBuffer& buf,
+        bool reset_view = true,
+        bool keep_cpu_backup = false
+    );
     void set_animated_image(
         ID2D1DeviceContext5* dc,
         const RenderContext& rc,
         const ImageBuffer& first_frame,
-        std::vector<uint8_t> raw_bytes,
-        std::wstring_view ext_hint,
+        std::vector<AnimationFrame> predecoded_frames,
         bool reset_view = true
     );
     void clear();
 
-    void rotate_visual_90(ID2D1DeviceContext5* dc, const RenderContext& rc, int delta_cw);
+    // Instant O(1) GPU matrix rotation (zero GPU->CPU readback or texture re-upload).
+    void rotate_visual_90(int delta_cw);
     void release_gpu_resources();
     void reupload_after_device_reset(ID2D1DeviceContext5* dc, const RenderContext& rc);
 
@@ -40,11 +46,11 @@ public:
     bool tick_animation(ID2D1DeviceContext5* dc, const RenderContext& rc, uint64_t now_ms);
     [[nodiscard]] bool is_playing_animation() const noexcept { return anim_active_ && !anim_paused_; }
     void set_animation_paused(bool paused) noexcept { anim_paused_ = paused; }
-    [[nodiscard]] uint32_t next_animation_delay_ms() const noexcept;
+    [[nodiscard]] uint32_t next_animation_delay_ms(uint64_t now_ms = 0) const noexcept;
 
     void paint(ID2D1DeviceContext5* dc, const ThemePalette& palette);
 
-    // On-demand CPU readback for Copy / Save As / Edit dialogs (zero idle duplicate RAM).
+    // On-demand CPU readback (applies pending visual_rot_steps_ only when Copy / Save As / Edit is invoked).
     ImageBuffer capture_current_buffer(ID2D1DeviceContext5* dc, const RenderContext& rc) const;
 
     [[nodiscard]] bool has_image() const noexcept { return bitmap_ != nullptr && camera_.has_image(); }
@@ -59,24 +65,22 @@ public:
     [[nodiscard]] LPCWSTR cursor_id() const noexcept;
 
 private:
-    static constexpr size_t kAnimCacheMaxBytes = 32u * 1024u * 1024u;
-
     void stop_animation();
 
     D2D1_RECT_F bounds_{};
     Camera camera_;
     Microsoft::WRL::ComPtr<ID2D1Bitmap1> bitmap_;
     bool has_alpha_ = false;
-    ImageBuffer backup_for_reset_; // Kept only when animated frame is active or small
+    int visual_rot_steps_ = 0; // 0..3 clockwise 90-degree visual rotation applied via GPU transform
+    ImageBuffer backup_for_reset_; // Kept for pasted clipboard images (no disk path)
 
     bool panning_ = false;
     float pan_last_x_ = 0.0f;
     float pan_last_y_ = 0.0f;
 
-    // In-memory animation state
+    // In-memory animation state (pre-decoded off UI thread within 32 MiB budget)
     bool anim_active_ = false;
     bool anim_paused_ = false;
-    int anim_rot_steps_ = 0;
     size_t anim_frame_idx_ = 0;
     uint64_t anim_next_ms_ = 0;
     std::vector<AnimationFrame> anim_frames_;

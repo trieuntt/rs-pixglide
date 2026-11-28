@@ -25,23 +25,21 @@ std::string wide_to_utf8(std::wstring_view ws) {
 }
 
 DWORD get_windows_build_number() {
-    using RtlGetVersionFn = LONG(WINAPI*)(OSVERSIONINFOEXW*);
-    static DWORD cached_build = 0;
-    if (cached_build != 0) return cached_build;
-
-    HMODULE ntdll = ::GetModuleHandleW(L"ntdll.dll");
-    if (ntdll) {
-        auto fn = reinterpret_cast<RtlGetVersionFn>(::GetProcAddress(ntdll, "RtlGetVersion"));
-        if (fn) {
-            OSVERSIONINFOEXW info{};
-            info.dwOSVersionInfoSize = sizeof(info);
-            if (fn(&info) == 0) {
-                cached_build = info.dwBuildNumber;
-                return cached_build;
+    static const DWORD cached_build = []() -> DWORD {
+        using RtlGetVersionFn = LONG(WINAPI*)(OSVERSIONINFOEXW*);
+        HMODULE ntdll = ::GetModuleHandleW(L"ntdll.dll");
+        if (ntdll) {
+            auto fn = reinterpret_cast<RtlGetVersionFn>(::GetProcAddress(ntdll, "RtlGetVersion"));
+            if (fn) {
+                OSVERSIONINFOEXW info{};
+                info.dwOSVersionInfoSize = sizeof(info);
+                if (fn(&info) == 0 && info.dwBuildNumber > 0) {
+                    return info.dwBuildNumber;
+                }
             }
         }
-    }
-    cached_build = 19041;
+        return 19041;
+    }();
     return cached_build;
 }
 
@@ -62,7 +60,9 @@ std::filesystem::path get_user_home_dir() {
         ::CoTaskMemFree(path);
         return res;
     }
-    return std::filesystem::current_path();
+    std::error_code ec;
+    auto cwd = std::filesystem::current_path(ec);
+    return ec ? std::filesystem::path(L"C:\\") : cwd;
 }
 
 } // namespace viewra::win32

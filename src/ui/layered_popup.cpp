@@ -3,6 +3,7 @@
 
 #include <windowsx.h>
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 using Microsoft::WRL::ComPtr;
@@ -31,6 +32,17 @@ RECT monitor_work_area_for_point(POINT pt) {
 
 } // namespace
 
+void LayeredSurface::reset() noexcept {
+    if (dc_) dc_->SetTarget(nullptr);
+    stage_.Reset();
+    target_.Reset();
+    dc_.Reset();
+    device_gen_ = 0;
+    cached_w_ = 0;
+    cached_h_ = 0;
+    cached_dpi_ = 0.0f;
+}
+
 bool LayeredSurface::render_to_hwnd(
     HWND hwnd,
     RenderContext& rc,
@@ -47,36 +59,57 @@ bool LayeredSurface::render_to_hwnd(
     const int px_w = std::max(1, static_cast<int>(std::lround(logical_w * scale)));
     const int px_h = std::max(1, static_cast<int>(std::lround(logical_h * scale)));
 
-    ComPtr<ID2D1DeviceContext5> dc;
-    if (FAILED(rc.d2d_device()->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &dc))) return false;
+    if (!dc_ || device_gen_ != rc.device_generation()) {
+        reset();
+        if (FAILED(rc.d2d_device()->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &dc_))) {
+            return false;
+        }
+        device_gen_ = rc.device_generation();
+    }
 
-    D2D1_BITMAP_PROPERTIES1 target_props = D2D1::BitmapProperties1(
-        D2D1_BITMAP_OPTIONS_TARGET,
-        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
-        dpi, dpi);
-    ComPtr<ID2D1Bitmap1> target;
-    if (FAILED(dc->CreateBitmap(D2D1::SizeU(px_w, px_h), nullptr, 0, &target_props, &target))) return false;
+    if (!target_ || !stage_ || cached_w_ != px_w || cached_h_ != px_h || std::abs(cached_dpi_ - dpi) > 0.01f) {
+        dc_->SetTarget(nullptr);
+        target_.Reset();
+        stage_.Reset();
 
-    dc->SetTarget(target.Get());
-    dc->SetDpi(dpi, dpi);
-    dc->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        D2D1_BITMAP_PROPERTIES1 target_props = D2D1::BitmapProperties1(
+            D2D1_BITMAP_OPTIONS_TARGET,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+            dpi, dpi);
+        if (FAILED(dc_->CreateBitmap(D2D1::SizeU(px_w, px_h), nullptr, 0, &target_props, &target_))) {
+            return false;
+        }
 
-    dc->BeginDraw();
-    dc->Clear(D2D1::ColorF(0, 0, 0, 0));
-    paint_fn(dc.Get(), static_cast<float>(logical_w), static_cast<float>(logical_h));
-    if (FAILED(dc->EndDraw())) return false;
+        D2D1_BITMAP_PROPERTIES1 read_props = D2D1::BitmapProperties1(
+            D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+            dpi, dpi);
+        if (FAILED(dc_->CreateBitmap(D2D1::SizeU(px_w, px_h), nullptr, 0, &read_props, &stage_))) {
+            target_.Reset();
+            return false;
+        }
 
-    // Readback to 32-bit premultiplied DIBSection and push via UpdateLayeredWindow
-    D2D1_BITMAP_PROPERTIES1 read_props = D2D1::BitmapProperties1(
-        D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
-        dpi, dpi);
-    ComPtr<ID2D1Bitmap1> stage;
-    if (FAILED(dc->CreateBitmap(D2D1::SizeU(px_w, px_h), nullptr, 0, &read_props, &stage))) return false;
-    if (FAILED(stage->CopyFromBitmap(nullptr, target.Get(), nullptr))) return false;
+        cached_w_ = px_w;
+        cached_h_ = px_h;
+        cached_dpi_ = dpi;
+    }
 
+    dc_->SetTarget(target_.Get());
+    dc_->SetDpi(dpi, dpi);
+    dc_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+
+    dc_->BeginDraw();
+    dc_->Clear(D2D1::ColorF(0, 0, 0, 0));
+    paint_fn(dc_.Get(), static_cast<float>(logical_w), static_cast<float>(logical_h));
+    HRESULT hr = dc_->EndDraw();
+    if (FAILED(hr)) {
+        reset();
+        return false;
+    }
+
+    if (FAILED(stage_->CopyFromBitmap(nullptr, target_.Get(), nullptr))) return false;
     D2D1_MAPPED_RECT mapped{};
-    if (FAILED(stage->Map(D2D1_MAP_OPTIONS_READ, &mapped))) return false;
+    if (FAILED(stage_->Map(D2D1_MAP_OPTIONS_READ, &mapped))) return false;
 
     HDC screen_dc = ::GetDC(nullptr);
     HDC mem_dc = ::CreateCompatibleDC(screen_dc);
@@ -110,7 +143,7 @@ bool LayeredSurface::render_to_hwnd(
         ::DeleteObject(hBmp);
     }
 
-    stage->Unmap();
+    stage_->Unmap();
     ::DeleteDC(mem_dc);
     ::ReleaseDC(nullptr, screen_dc);
     return true;
@@ -123,7 +156,9 @@ bool LayeredSurface::render_to_hwnd(
 FluentToolTip::FluentToolTip(RenderContext& rc) : rc_(rc) {}
 
 FluentToolTip::~FluentToolTip() {
+    surface_.reset();
     if (hwnd_) {
+        ::SetWindowLongPtrW(hwnd_, GWLP_USERDATA, 0);
         ::DestroyWindow(hwnd_);
         hwnd_ = nullptr;
     }
@@ -147,6 +182,7 @@ void FluentToolTip::ensure_created() {
         wc.cbSize = sizeof(wc);
         wc.lpfnWndProc = &FluentToolTip::wnd_proc;
         wc.hInstance = ::GetModuleHandleW(nullptr);
+        wc.hCursor = ::LoadCursorW(nullptr, IDC_ARROW);
         wc.lpszClassName = kToolTipClass;
         ::RegisterClassExW(&wc);
         registered = true;
@@ -259,6 +295,7 @@ struct PopupMenuState {
     int hovered = -1;
     int chosen = -1;
     bool done = false;
+    LPCWSTR cursor = IDC_ARROW;
 
     void repaint() {
         surface.render_to_hwnd(hwnd, *rc, screen_x, screen_y, logical_w, logical_h, dpi, [&](ID2D1DeviceContext5* dc, float w, float h) {
@@ -319,6 +356,12 @@ LRESULT CALLBACK popup_menu_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
 
     const float scale = st->dpi / 96.0f;
     switch (msg) {
+        case WM_SETCURSOR:
+            if (LOWORD(lp) == HTCLIENT) {
+                ::SetCursor(::LoadCursorW(nullptr, st->cursor));
+                return TRUE;
+            }
+            break;
         case WM_MOUSEMOVE: {
             float x = static_cast<float>(GET_X_LPARAM(lp)) / scale;
             float y = static_cast<float>(GET_Y_LPARAM(lp)) / scale;
@@ -327,14 +370,17 @@ LRESULT CALLBACK popup_menu_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                 st->hovered = idx;
                 st->repaint();
             }
-            ::SetCursor(::LoadCursorW(nullptr, (idx >= 0 && (*st->items)[idx].enabled) ? IDC_HAND : IDC_ARROW));
+            st->cursor = (idx >= 0 && (*st->items)[idx].enabled) ? IDC_HAND : IDC_ARROW;
+            ::SetCursor(::LoadCursorW(nullptr, st->cursor));
             return 0;
         }
         case WM_LBUTTONDOWN:
-        case WM_RBUTTONDOWN: {
+        case WM_RBUTTONDOWN:
+        case WM_MBUTTONDOWN: {
             float x = static_cast<float>(GET_X_LPARAM(lp)) / scale;
             float y = static_cast<float>(GET_Y_LPARAM(lp)) / scale;
-            if (x < 0 || y < 0 || x > st->logical_w || y > st->logical_h) {
+            D2D1_RECT_F box{st->margin, st->margin, static_cast<float>(st->logical_w) - st->margin, static_cast<float>(st->logical_h) - st->margin};
+            if (!rect_contains(box, x, y) || msg == WM_MBUTTONDOWN) {
                 st->done = true;
                 return 0;
             }
@@ -345,12 +391,15 @@ LRESULT CALLBACK popup_menu_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             }
             return 0;
         }
+        case WM_MOUSEWHEEL:
+            st->done = true;
+            return 0;
         case WM_KEYDOWN: {
             if (wp == VK_ESCAPE) {
                 st->done = true;
                 return 0;
             }
-            if (wp == VK_RETURN && st->hovered >= 0 && (*st->items)[st->hovered].enabled) {
+            if ((wp == VK_RETURN || wp == VK_SPACE) && st->hovered >= 0 && (*st->items)[st->hovered].enabled) {
                 st->chosen = st->hovered;
                 st->done = true;
                 return 0;
@@ -359,9 +408,15 @@ LRESULT CALLBACK popup_menu_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                 int n = static_cast<int>(st->items->size());
                 if (n > 0) {
                     int dir = (wp == VK_DOWN) ? 1 : -1;
-                    int next = (st->hovered < 0) ? (dir > 0 ? 0 : n - 1) : ((st->hovered + dir + n) % n);
-                    st->hovered = next;
-                    st->repaint();
+                    int cur = (st->hovered < 0) ? (dir > 0 ? -1 : 0) : st->hovered;
+                    for (int step = 0; step < n; ++step) {
+                        cur = (cur + dir + n) % n;
+                        if ((*st->items)[cur].enabled) {
+                            st->hovered = cur;
+                            st->repaint();
+                            break;
+                        }
+                    }
                 }
                 return 0;
             }
@@ -369,6 +424,7 @@ LRESULT CALLBACK popup_menu_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
         }
         case WM_KILLFOCUS:
         case WM_CANCELMODE:
+        case WM_CAPTURECHANGED:
         case WM_ACTIVATEAPP:
             if (msg != WM_ACTIVATEAPP || wp == FALSE) {
                 st->done = true;
@@ -397,6 +453,7 @@ int show_fluent_popup_menu(
         wc.cbSize = sizeof(wc);
         wc.lpfnWndProc = &popup_menu_wnd_proc;
         wc.hInstance = ::GetModuleHandleW(nullptr);
+        wc.hCursor = ::LoadCursorW(nullptr, IDC_ARROW);
         wc.lpszClassName = kPopupMenuClass;
         ::RegisterClassExW(&wc);
         registered = true;
@@ -450,8 +507,10 @@ int show_fluent_popup_menu(
     ::SetCapture(st.hwnd);
 
     MSG msg{};
-    while (!st.done && ::GetMessageW(&msg, nullptr, 0, 0) > 0) {
-        if (msg.message == WM_LBUTTONDOWN || msg.message == WM_RBUTTONDOWN || msg.message == WM_NCLBUTTONDOWN) {
+    BOOL gm = 0;
+    while (!st.done && (gm = ::GetMessageW(&msg, nullptr, 0, 0)) > 0) {
+        if (msg.message == WM_LBUTTONDOWN || msg.message == WM_RBUTTONDOWN ||
+            msg.message == WM_MBUTTONDOWN || msg.message == WM_NCLBUTTONDOWN) {
             POINT pt{};
             ::GetCursorPos(&pt);
             RECT r{};
@@ -464,9 +523,15 @@ int show_fluent_popup_menu(
         ::TranslateMessage(&msg);
         ::DispatchMessageW(&msg);
     }
+    if (gm == 0) {
+        ::PostQuitMessage(static_cast<int>(msg.wParam));
+    }
 
     if (::GetCapture() == st.hwnd) ::ReleaseCapture();
+    ::SetWindowLongPtrW(st.hwnd, GWLP_USERDATA, 0);
     ::DestroyWindow(st.hwnd);
+    st.icons.clear();
+    st.surface.reset();
     if (owner && ::IsWindow(owner)) ::SetFocus(owner);
     return st.chosen;
 }

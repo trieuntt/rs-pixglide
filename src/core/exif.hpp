@@ -42,4 +42,8 @@ bool patch_jpeg_exif_orientation(
 // Build a normalized copy of raw TIFF EXIF bytes with Orientation tag (0x0112) set to 1 (if present).
 std::vector<uint8_t> normalize_exif_orientation_to_1(std::span<const uint8_t> tiff_bytes);
 
+// Return the byte offset in a JPEG where a new APP1 Exif segment should be inserted
+// (after SOI and any immediately-following JFIF APP0 segment to preserve JFIF 1.02 ordering).
+size_t jpeg_app1_insert_offset(std::span<const uint8_t> jpeg_bytes) noexcept;
+
 } // namespace viewra

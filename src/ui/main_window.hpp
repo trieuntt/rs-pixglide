@@ -65,13 +65,27 @@ private:
         BtnCount
     };
 
+    struct ModalGuard {
+        MainWindow& self;
+        explicit ModalGuard(MainWindow& s) noexcept : self(s) { ++self.modal_depth_; }
+        ~ModalGuard() {
+            --self.modal_depth_;
+            if (self.modal_depth_ == 0 && self.close_pending_ && self.hwnd_ && ::IsWindow(self.hwnd_)) {
+                self.close_pending_ = false;
+                ::PostMessageW(self.hwnd_, WM_CLOSE, 0, 0);
+            }
+        }
+    };
+
     static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
     LRESULT handle_message(UINT msg, WPARAM wp, LPARAM lp);
 
+    void invalidate() noexcept;
     void update_layout();
     void paint();
     void paint_toolbar(float w, float h, const ThemePalette& p);
     void paint_empty_overlay(const ThemePalette& p);
+    void handle_device_lost_recovery();
 
     void load_current_index();
     void on_image_loaded_ui(std::filesystem::path path, LoadedImage loaded);
@@ -128,6 +142,7 @@ private:
     ImageCanvas canvas_;
     InfoPanel info_panel_;
     WheelNavAccumulator wheel_nav_;
+    uint64_t device_lost_listener_id_ = 0;
 
     std::vector<std::filesystem::path> image_list_;
     int current_index_ = -1;
@@ -136,12 +151,15 @@ private:
     bool is_loading_ = false;
     float spinner_angle_ = 0.0f;
 
+    // Modal reentrancy guard (prevents UAF if WM_CLOSE arrives while a modal dialog is open)
+    int modal_depth_ = 0;
+    bool close_pending_ = false;
+
     // Fullscreen state
     bool is_fullscreen_ = false;
-    bool was_maximized_before_fs_ = false;
     DWORD saved_style_ = 0;
     DWORD saved_ex_style_ = 0;
-    RECT saved_window_rect_{};
+    WINDOWPLACEMENT saved_placement_{};
 
     // Layout rects (DIP)
     D2D1_RECT_F canvas_rect_{};
@@ -155,6 +173,8 @@ private:
     bool hovered_empty_btn_ = false;
     bool tracking_mouse_leave_ = false;
     int tooltip_pending_tb_ = -1;
+    bool tooltip_pending_info_close_ = false;
+    LPCWSTR current_cursor_ = IDC_ARROW;
 
     // Toast
     std::wstring toast_text_;

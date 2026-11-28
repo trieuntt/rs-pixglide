@@ -13,6 +13,7 @@
 #include <cstring>
 #include <fstream>
 #include <random>
+#include <thread>
 
 namespace viewra {
 namespace {
@@ -59,6 +60,18 @@ MagicFormat sniff_magic(std::span<const uint8_t> bytes, std::wstring_view lower_
     return MagicFormat::Unknown;
 }
 
+std::wstring magic_to_wic_ext(MagicFormat m) {
+    switch (m) {
+        case MagicFormat::Png: return L".png";
+        case MagicFormat::Bmp: return L".bmp";
+        case MagicFormat::Tiff: return L".tiff";
+        case MagicFormat::Jpeg: return L".jpg";
+        case MagicFormat::Gif: return L".gif";
+        case MagicFormat::Ico: return L".ico";
+        default: return {};
+    }
+}
+
 bool read_file_all_bytes(const std::filesystem::path& path, std::vector<uint8_t>& out, uint64_t& file_size, int64_t& mtime) {
     HANDLE hFile = ::CreateFileW(
         path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
@@ -76,7 +89,6 @@ bool read_file_all_bytes(const std::filesystem::path& path, std::vector<uint8_t>
     ULARGE_INTEGER ft{};
     ft.LowPart = fi.ftLastWriteTime.dwLowDateTime;
     ft.HighPart = fi.ftLastWriteTime.dwHighDateTime;
-    // Windows FILETIME (100ns since 1601) -> Unix seconds
     constexpr uint64_t kEpochDiff = 116444736000000000ULL;
     mtime = (ft.QuadPart >= kEpochDiff) ? static_cast<int64_t>((ft.QuadPart - kEpochDiff) / 10000000ULL) : 0;
 
@@ -85,17 +97,32 @@ bool read_file_all_bytes(const std::filesystem::path& path, std::vector<uint8_t>
         return false;
     }
 
-    out.resize(static_cast<size_t>(file_size));
+    try {
+        out.resize(static_cast<size_t>(file_size));
+    } catch (const std::bad_alloc&) {
+        ::CloseHandle(hFile);
+        return false;
+    }
+
     size_t total_read = 0;
+    bool read_ok = true;
     while (total_read < out.size()) {
         DWORD chunk = static_cast<DWORD>(std::min<size_t>(out.size() - total_read, 16u * 1024u * 1024u));
         DWORD got = 0;
-        if (!::ReadFile(hFile, out.data() + total_read, chunk, &got, nullptr) || got == 0) {
+        if (!::ReadFile(hFile, out.data() + total_read, chunk, &got, nullptr)) {
+            read_ok = false;
             break;
+        }
+        if (got == 0) {
+            break; // EOF (file shrank concurrently)
         }
         total_read += got;
     }
     ::CloseHandle(hFile);
+    if (!read_ok) {
+        out.clear();
+        return false;
+    }
     out.resize(total_read);
     return true;
 }
@@ -104,7 +131,14 @@ bool is_file_writable(const std::filesystem::path& path) {
     DWORD attrs = ::GetFileAttributesW(path.c_str());
     if (attrs == INVALID_FILE_ATTRIBUTES) return false;
     if ((attrs & FILE_ATTRIBUTE_READONLY) != 0 || (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) return false;
-    HANDLE h = ::CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    HANDLE h = ::CreateFileW(
+        path.c_str(),
+        GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr);
     if (h == INVALID_HANDLE_VALUE) return false;
     ::CloseHandle(h);
     return true;
@@ -156,7 +190,38 @@ bool write_file_atomic(
         return false;
     }
 
-    if (!::MoveFileExW(tmp_path.c_str(), dest.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    // Retry briefly on transient Windows Defender / Explorer thumbnailer sharing locks.
+    // Prefer ReplaceFileW when destination already exists to preserve NTFS ACLs and CreationTime.
+    const bool dest_exists = (::GetFileAttributesW(dest.c_str()) != INVALID_FILE_ATTRIBUTES);
+    bool replaced = false;
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        if (dest_exists) {
+            if (::ReplaceFileW(dest.c_str(), tmp_path.c_str(), nullptr, REPLACEFILE_IGNORE_MERGE_ERRORS, nullptr, nullptr)) {
+                replaced = true;
+                break;
+            }
+            const DWORD err = ::GetLastError();
+            if (err != ERROR_SHARING_VIOLATION && err != ERROR_ACCESS_DENIED && err != ERROR_LOCK_VIOLATION) {
+                // Fallback to MoveFileExW for filesystems that do not support ReplaceFileW
+                if (::MoveFileExW(tmp_path.c_str(), dest.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+                    replaced = true;
+                    break;
+                }
+            }
+        } else {
+            if (::MoveFileExW(tmp_path.c_str(), dest.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+                replaced = true;
+                break;
+            }
+        }
+        const DWORD err = ::GetLastError();
+        if (err != ERROR_SHARING_VIOLATION && err != ERROR_ACCESS_DENIED && err != ERROR_LOCK_VIOLATION) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(30 * (attempt + 1)));
+    }
+
+    if (!replaced) {
         ::DeleteFileW(tmp_path.c_str());
         error = "Could not replace destination file atomically.";
         return false;
@@ -257,6 +322,10 @@ LoadedImage load_image_sync(const std::filesystem::path& path) {
         meta.is_animated = webp.is_animated;
         meta.exif_info = std::move(webp.exif_info);
         if (meta.is_animated) {
+            // Pre-decode frames off the UI thread within the 32 MiB budget
+            bool complete = false;
+            out.anim_frames = decode_webp_animation_frames(bytes, kAnimFrameCacheMaxBytes, &complete);
+            out.anim_frames_complete = complete;
             out.raw_bytes = std::move(bytes);
         }
         out.image = std::move(webp.image);
@@ -277,6 +346,9 @@ LoadedImage load_image_sync(const std::filesystem::path& path) {
     meta.is_animated = wic.is_animated;
     meta.exif_info = std::move(wic.exif_info);
     if (meta.is_animated) {
+        bool complete = false;
+        out.anim_frames = decode_gif_animation_frames(bytes, kAnimFrameCacheMaxBytes, &complete);
+        out.anim_frames_complete = complete;
         out.raw_bytes = std::move(bytes);
     }
     out.image = std::move(wic.image);
@@ -286,13 +358,15 @@ LoadedImage load_image_sync(const std::filesystem::path& path) {
 
 std::vector<AnimationFrame> decode_animation_frames(
     std::span<const uint8_t> raw_bytes,
-    std::wstring_view ext_hint
+    std::wstring_view ext_hint,
+    size_t max_total_bytes,
+    bool* out_complete
 ) {
     auto magic = sniff_magic(raw_bytes, to_lower_ascii(ext_hint));
     if (magic == MagicFormat::Webp) {
-        return decode_webp_animation_frames(raw_bytes);
+        return decode_webp_animation_frames(raw_bytes, max_total_bytes, out_complete);
     }
-    return decode_gif_animation_frames(raw_bytes);
+    return decode_gif_animation_frames(raw_bytes, max_total_bytes, out_complete);
 }
 
 std::pair<bool, std::string> can_overwrite_in_place(const std::filesystem::path& path) {
@@ -324,6 +398,9 @@ std::pair<bool, std::string> can_overwrite_in_place(const std::filesystem::path&
     if (magic == MagicFormat::Gif && probe_wic_frame_count(bytes) > 1) {
         return {false, "Animated images cannot be overwritten; use Save As."};
     }
+    if (magic == MagicFormat::Tiff && probe_wic_frame_count(bytes) > 1) {
+        return {false, "Multi-page TIFF files cannot be overwritten in place; use Save As."};
+    }
     return {true, ""};
 }
 
@@ -343,7 +420,7 @@ std::pair<bool, std::string> save_image_to_path(
         return {false, "Unsupported output format: " + (ext_s.empty() ? "(none)" : ext_s)};
     }
 
-    // Preserve sRGB-only ICC and EXIF from source file if available
+    // Preserve sRGB-only ICC and EXIF from source file using lightweight metadata-only extractors (zero pixel decode!)
     std::vector<uint8_t> icc_srgb;
     std::vector<uint8_t> exif_tiff;
     if (source_path && !source_path->empty()) {
@@ -354,18 +431,16 @@ std::pair<bool, std::string> save_image_to_path(
             int64_t smt = 0;
             if (read_file_all_bytes(*source_path, src_bytes, ssz, smt) && !src_bytes.empty()) {
                 auto smagic = sniff_magic(src_bytes, src_ext);
+                std::vector<uint8_t> raw_icc;
                 if (smagic == MagicFormat::Webp) {
-                    auto dec = decode_webp_memory(src_bytes);
-                    if (is_srgb_icc_profile(dec.icc_profile)) icc_srgb = std::move(dec.icc_profile);
-                    exif_tiff = std::move(dec.raw_exif_tiff);
+                    extract_webp_metadata_only(src_bytes, raw_icc, exif_tiff);
                 } else if (smagic == MagicFormat::Heif) {
-                    auto dec = decode_heif_memory(src_bytes, src_ext);
-                    if (is_srgb_icc_profile(dec.icc_profile)) icc_srgb = std::move(dec.icc_profile);
-                    exif_tiff = std::move(dec.raw_exif_tiff);
-                } else {
-                    auto dec = decode_wic_memory(src_bytes, src_ext);
-                    if (is_srgb_icc_profile(dec.icc_profile)) icc_srgb = std::move(dec.icc_profile);
-                    exif_tiff = std::move(dec.raw_exif_tiff);
+                    extract_heif_metadata_only(src_bytes, raw_icc, exif_tiff);
+                } else if (smagic != MagicFormat::Svg) {
+                    extract_wic_metadata_only(src_bytes, src_ext, raw_icc, exif_tiff);
+                }
+                if (is_srgb_icc_profile(raw_icc)) {
+                    icc_srgb = std::move(raw_icc);
                 }
             }
         }
@@ -419,8 +494,11 @@ std::pair<bool, std::string> save_rotation_lossless(
         return {false, "Cannot read image for rotation save."};
     }
 
+    // Dispatch by actual file magic bytes so misnamed files are handled safely without format corruption
+    const MagicFormat magic = sniff_magic(bytes, lower_ext);
+
     // 1. JPEG: lossless EXIF Orientation patch only
-    if (lower_ext == L".jpg" || lower_ext == L".jpeg" || lower_ext == L".jfif") {
+    if (magic == MagicFormat::Jpeg) {
         std::vector<uint8_t> patched;
         std::string err;
         if (!patch_jpeg_exif_orientation(bytes, steps, patched, err)) {
@@ -432,46 +510,51 @@ std::pair<bool, std::string> save_rotation_lossless(
         return {true, "Saved rotation losslessly (EXIF updated)."};
     }
 
-    // 2. Lossless raster formats: PNG, BMP, TIFF, static WEBP
-    if (lower_ext == L".png" || lower_ext == L".bmp" || lower_ext == L".tif" ||
-        lower_ext == L".tiff" || lower_ext == L".webp") {
+    // 2. Lossless raster formats: PNG, BMP, single-page TIFF, static WEBP
+    // Decode as raw straight BGRA without ICC conversion so wide-gamut ICC and translucent RGB remain bit-exact!
+    if (magic == MagicFormat::Webp) {
+        auto dec = decode_webp_memory(bytes, /*raw_straight_no_icc=*/true);
+        if (!dec.error.empty() || dec.image.empty()) {
+            return {false, "Could not save rotation: " + dec.error};
+        }
+        if (dec.is_animated) {
+            return {false, "Animated image cannot be saved rotated; display rotated only."};
+        }
+        ImageBuffer rotated = rotate_buffer_90(dec.image, steps);
         std::vector<uint8_t> encoded;
         std::string err;
-        std::string fmt_name;
-
-        if (lower_ext == L".webp") {
-            auto dec = decode_webp_memory(bytes);
-            if (!dec.error.empty() || dec.image.empty()) {
-                return {false, "Could not save rotation: " + dec.error};
-            }
-            if (dec.is_animated) {
-                return {false, "Animated image cannot be saved rotated; display rotated only."};
-            }
-            ImageBuffer rotated = rotate_buffer_90(dec.image, steps);
-            if (!encode_webp_bytes(rotated, true, 100, is_srgb_icc_profile(dec.icc_profile) ? dec.icc_profile : std::span<const uint8_t>{}, dec.raw_exif_tiff, encoded, err)) {
-                return {false, "Could not save rotation: " + err};
-            }
-            fmt_name = "WEBP";
-        } else {
-            auto dec = decode_wic_memory(bytes, lower_ext);
-            if (!dec.error.empty() || dec.image.empty()) {
-                return {false, "Could not save rotation: " + dec.error};
-            }
-            ImageBuffer rotated = rotate_buffer_90(dec.image, steps);
-            if (!encode_wic_bytes(rotated, lower_ext, 100, is_srgb_icc_profile(dec.icc_profile) ? dec.icc_profile : std::span<const uint8_t>{}, dec.raw_exif_tiff, encoded, err)) {
-                return {false, "Could not save rotation: " + err};
-            }
-            fmt_name = dec.image_format;
+        if (!encode_webp_bytes(rotated, true, 100, dec.icc_profile, dec.raw_exif_tiff, encoded, err, /*input_is_straight=*/true)) {
+            return {false, "Could not save rotation: " + err};
         }
-
         if (!write_file_atomic(path, L".viewra_rot_", encoded, err)) {
             return {false, "Could not save rotation: " + err};
         }
-        return {true, "Saved " + fmt_name + " rotation losslessly."};
+        return {true, "Saved WEBP rotation losslessly."};
+    }
+
+    if (magic == MagicFormat::Png || magic == MagicFormat::Bmp || magic == MagicFormat::Tiff) {
+        if (magic == MagicFormat::Tiff && probe_wic_frame_count(bytes) > 1) {
+            return {false, "Multi-page TIFF cannot be auto-saved rotated; display rotated only."};
+        }
+        const std::wstring encode_ext = magic_to_wic_ext(magic);
+        auto dec = decode_wic_memory(bytes, encode_ext, /*raw_straight_no_icc=*/true);
+        if (!dec.error.empty() || dec.image.empty()) {
+            return {false, "Could not save rotation: " + dec.error};
+        }
+        ImageBuffer rotated = rotate_buffer_90(dec.image, steps);
+        std::vector<uint8_t> encoded;
+        std::string err;
+        if (!encode_wic_bytes(rotated, encode_ext, 100, dec.icc_profile, dec.raw_exif_tiff, encoded, err, /*input_is_straight=*/true)) {
+            return {false, "Could not save rotation: " + err};
+        }
+        if (!write_file_atomic(path, L".viewra_rot_", encoded, err)) {
+            return {false, "Could not save rotation: " + err};
+        }
+        return {true, "Saved " + dec.image_format + " rotation losslessly."};
     }
 
     // 3. GIF check for animation message
-    if (lower_ext == L".gif" && probe_wic_frame_count(bytes) > 1) {
+    if (magic == MagicFormat::Gif && probe_wic_frame_count(bytes) > 1) {
         return {false, "Animated image cannot be saved rotated; display rotated only."};
     }
 

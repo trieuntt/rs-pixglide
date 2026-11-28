@@ -48,6 +48,20 @@ struct RotatedPayload {
     std::string message;
 };
 
+bool paths_equal_icase(const std::filesystem::path& a, const std::filesystem::path& b) noexcept {
+    return ::_wcsicmp(a.c_str(), b.c_str()) == 0;
+}
+
+int64_t query_file_mtime_unix(const std::filesystem::path& path) noexcept {
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (!::GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad)) return 0;
+    ULARGE_INTEGER ft{};
+    ft.LowPart = fad.ftLastWriteTime.dwLowDateTime;
+    ft.HighPart = fad.ftLastWriteTime.dwHighDateTime;
+    constexpr uint64_t kEpochDiff = 116444736000000000ULL;
+    return (ft.QuadPart >= kEpochDiff) ? static_cast<int64_t>((ft.QuadPart - kEpochDiff) / 10000000ULL) : 0;
+}
+
 } // namespace
 
 MainWindow::MainWindow(
@@ -66,16 +80,55 @@ MainWindow::MainWindow(
       on_closed_(std::move(on_closed)),
       tooltip_(rc) {
     ::QueryPerformanceFrequency(&qpc_freq_);
+    saved_placement_.length = sizeof(saved_placement_);
 }
 
 MainWindow::~MainWindow() {
+    if (device_lost_listener_id_ != 0) {
+        rc_.remove_device_lost_listener(device_lost_listener_id_);
+        device_lost_listener_id_ = 0;
+    }
     cache_manager_.shutdown();
     theme_mgr_.remove_listener(this);
-    if (hwnd_) {
+    if (hwnd_ && ::IsWindow(hwnd_)) {
         theme_mgr_.untrack_window(hwnd_);
+        ::SetWindowLongPtrW(hwnd_, GWLP_USERDATA, 0);
+        ::DestroyWindow(hwnd_);
     }
+    hwnd_ = nullptr;
     canvas_.clear();
+    tooltip_.release_gpu_resources();
+    icons_.clear();
     rt_.reset();
+}
+
+void MainWindow::invalidate() noexcept {
+    if (hwnd_ && ::IsWindow(hwnd_)) {
+        ::InvalidateRect(hwnd_, nullptr, FALSE);
+    }
+}
+
+void MainWindow::handle_device_lost_recovery() {
+    if (!hwnd_ || !::IsWindow(hwnd_)) return;
+    if (!rc_.recover_device_lost(rt_.device_generation)) return;
+    // If our listener was not triggered because another window already rebuilt the device, rebuild locally
+    if (rt_.device_generation != rc_.device_generation() || !rt_.valid()) {
+        icons_.clear();
+        canvas_.release_gpu_resources();
+        tooltip_.release_gpu_resources();
+        rt_.reset();
+        RECT cr{};
+        ::GetClientRect(hwnd_, &cr);
+        const float dpi = static_cast<float>(::GetDpiForWindow(hwnd_));
+        if (rc_.create_window_target(hwnd_, cr.right, cr.bottom, dpi, rt_)) {
+            update_layout();
+            canvas_.reupload_after_device_reset(rt_.dc.Get(), rc_);
+            if (current_path_.has_value() && !canvas_.has_image()) {
+                cache_manager_.load_image(*current_path_);
+            }
+            invalidate();
+        }
+    }
 }
 
 bool MainWindow::create_and_show() {
@@ -112,7 +165,30 @@ bool MainWindow::create_and_show() {
     theme_mgr_.add_listener(this, [this](const ThemePalette&) {
         if (hwnd_) {
             tooltip_.hide();
-            paint();
+            invalidate();
+        }
+    });
+
+    device_lost_listener_id_ = rc_.add_device_lost_listener({
+        .on_release = [this]() {
+            icons_.clear();
+            canvas_.release_gpu_resources();
+            tooltip_.release_gpu_resources();
+            rt_.reset();
+        },
+        .on_restore = [this]() {
+            if (!hwnd_ || !::IsWindow(hwnd_)) return;
+            RECT cr{};
+            ::GetClientRect(hwnd_, &cr);
+            const float dpi = static_cast<float>(::GetDpiForWindow(hwnd_));
+            if (rc_.create_window_target(hwnd_, cr.right, cr.bottom, dpi, rt_)) {
+                update_layout();
+                canvas_.reupload_after_device_reset(rt_.dc.Get(), rc_);
+                if (current_path_.has_value() && !canvas_.has_image()) {
+                    cache_manager_.load_image(*current_path_);
+                }
+                invalidate();
+            }
         }
     });
 
@@ -142,7 +218,11 @@ bool MainWindow::create_and_show() {
     RECT cr{};
     ::GetClientRect(hwnd_, &cr);
     const float dpi = static_cast<float>(::GetDpiForWindow(hwnd_));
-    rc_.create_window_target(hwnd_, cr.right, cr.bottom, dpi, rt_);
+    if (!rc_.create_window_target(hwnd_, cr.right, cr.bottom, dpi, rt_)) {
+        ::DestroyWindow(hwnd_);
+        hwnd_ = nullptr;
+        return false;
+    }
 
     // Apply initial window state (Maximized by default, or restored if enabled)
     bool restored = false;
@@ -159,10 +239,10 @@ bool MainWindow::create_and_show() {
         ::ShowWindow(hwnd_, SW_SHOWMAXIMIZED);
     }
 
-    ::UpdateWindow(hwnd_);
     theme_mgr_.apply_window_titlebar(hwnd_);
     update_layout();
-    paint();
+    invalidate();
+    ::UpdateWindow(hwnd_);
     return true;
 }
 
@@ -198,6 +278,35 @@ LRESULT MainWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_ERASEBKGND:
             return 1;
+        case WM_SETCURSOR:
+            if (LOWORD(lp) == HTCLIENT) {
+                ::SetCursor(::LoadCursorW(nullptr, current_cursor_));
+                return TRUE;
+            }
+            break;
+        case WM_ACTIVATE:
+            if (LOWORD(wp) == WA_INACTIVE) {
+                tooltip_.hide();
+                ::KillTimer(hwnd_, kTimerTooltip);
+                tooltip_pending_tb_ = -1;
+                tooltip_pending_info_close_ = false;
+            }
+            return 0;
+        case WM_CAPTURECHANGED:
+        case WM_CANCELMODE: {
+            bool dirty = false;
+            if (canvas_.is_panning()) {
+                canvas_.end_pan();
+                dirty = true;
+            }
+            if (pressed_tb_ != -1) {
+                pressed_tb_ = -1;
+                dirty = true;
+            }
+            info_panel_.cancel_drag(dirty);
+            if (dirty) invalidate();
+            return 0;
+        }
         case WM_PAINT: {
             PAINTSTRUCT ps{};
             ::BeginPaint(hwnd_, &ps);
@@ -206,9 +315,11 @@ LRESULT MainWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_GETMINMAXINFO: {
+            const UINT wdpi = hwnd_ ? ::GetDpiForWindow(hwnd_) : 96u;
+            const float mscale = static_cast<float>(wdpi > 0 ? wdpi : 96u) / 96.0f;
             auto* mmi = reinterpret_cast<MINMAXINFO*>(lp);
-            mmi->ptMinTrackSize.x = static_cast<LONG>(std::lround(480.0f * scale));
-            mmi->ptMinTrackSize.y = static_cast<LONG>(std::lround(360.0f * scale));
+            mmi->ptMinTrackSize.x = static_cast<LONG>(std::lround(480.0f * mscale));
+            mmi->ptMinTrackSize.y = static_cast<LONG>(std::lround(360.0f * mscale));
             return 0;
         }
         case WM_SIZE: {
@@ -216,10 +327,15 @@ LRESULT MainWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
                 UINT pw = LOWORD(lp), ph = HIWORD(lp);
                 if (pw > 0 && ph > 0) {
                     const float dpi = static_cast<float>(::GetDpiForWindow(hwnd_));
-                    if (!rt_.valid()) rc_.create_window_target(hwnd_, pw, ph, dpi, rt_);
-                    else rc_.resize_window_target(rt_, pw, ph, dpi);
+                    bool ok = !rt_.valid()
+                                  ? rc_.create_window_target(hwnd_, pw, ph, dpi, rt_)
+                                  : rc_.resize_window_target(rt_, pw, ph, dpi);
+                    if (!ok) {
+                        handle_device_lost_recovery();
+                        return 0;
+                    }
                     update_layout();
-                    paint();
+                    invalidate();
                 }
             }
             return 0;
@@ -232,10 +348,13 @@ LRESULT MainWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
                            SWP_NOZORDER | SWP_NOACTIVATE);
             RECT cr{};
             ::GetClientRect(hwnd_, &cr);
-            rc_.resize_window_target(rt_, cr.right, cr.bottom, new_dpi);
+            if (!rc_.resize_window_target(rt_, cr.right, cr.bottom, new_dpi)) {
+                handle_device_lost_recovery();
+                return 0;
+            }
             icons_.clear();
             update_layout();
-            paint();
+            invalidate();
             return 0;
         }
         case WM_SETTINGCHANGE: {
@@ -273,17 +392,40 @@ LRESULT MainWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
             float y = static_cast<float>(GET_Y_LPARAM(lp)) / scale;
 
             if (canvas_.is_panning()) {
-                if (canvas_.update_pan(x, y)) paint();
-                ::SetCursor(::LoadCursorW(nullptr, canvas_.cursor_id()));
+                if (canvas_.update_pan(x, y)) invalidate();
+                current_cursor_ = canvas_.cursor_id();
+                ::SetCursor(::LoadCursorW(nullptr, current_cursor_));
                 return 0;
             }
 
             bool dirty = false;
             if (info_panel_.is_visible() && info_panel_.on_mouse_move(x, y, dirty)) {
-                if (hovered_tb_ != -1) { hovered_tb_ = -1; tooltip_.hide(); ::KillTimer(hwnd_, kTimerTooltip); dirty = true; }
-                if (dirty) paint();
-                ::SetCursor(::LoadCursorW(nullptr, info_panel_.cursor_at(x, y)));
+                if (hovered_tb_ != -1) {
+                    hovered_tb_ = -1;
+                    tooltip_pending_tb_ = -1;
+                    tooltip_.hide();
+                    ::KillTimer(hwnd_, kTimerTooltip);
+                    dirty = true;
+                }
+                const bool over_close = info_panel_.is_close_hovered();
+                if (over_close != tooltip_pending_info_close_) {
+                    tooltip_pending_info_close_ = over_close;
+                    tooltip_.hide();
+                    ::KillTimer(hwnd_, kTimerTooltip);
+                    if (over_close) {
+                        ::SetTimer(hwnd_, kTimerTooltip, 420, nullptr);
+                    }
+                }
+                if (dirty) invalidate();
+                current_cursor_ = info_panel_.cursor_at(x, y);
+                ::SetCursor(::LoadCursorW(nullptr, current_cursor_));
                 return 0;
+            }
+
+            if (tooltip_pending_info_close_) {
+                tooltip_pending_info_close_ = false;
+                tooltip_.hide();
+                ::KillTimer(hwnd_, kTimerTooltip);
             }
 
             int ntb = -1;
@@ -297,8 +439,8 @@ LRESULT MainWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
                 dirty = true;
                 tooltip_.hide();
                 ::KillTimer(hwnd_, kTimerTooltip);
+                tooltip_pending_tb_ = ntb;
                 if (ntb >= 0) {
-                    tooltip_pending_tb_ = ntb;
                     ::SetTimer(hwnd_, kTimerTooltip, 420, nullptr);
                 }
             }
@@ -306,12 +448,13 @@ LRESULT MainWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
             bool n_empty = is_empty_window() && rect_contains(empty_open_btn_, x, y);
             if (n_empty != hovered_empty_btn_) { hovered_empty_btn_ = n_empty; dirty = true; }
 
-            if (dirty) paint();
+            if (dirty) invalidate();
 
             LPCWSTR cur = IDC_ARROW;
             if (ntb >= 0 && is_toolbar_btn_enabled(ntb)) cur = IDC_HAND;
             else if (n_empty) cur = IDC_HAND;
             else if (rect_contains(canvas_rect_, x, y) && canvas_.has_image()) cur = canvas_.cursor_id();
+            current_cursor_ = cur;
             ::SetCursor(::LoadCursorW(nullptr, cur));
             return 0;
         }
@@ -324,9 +467,11 @@ LRESULT MainWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
                 hovered_empty_btn_ = false;
                 dirty = true;
             }
+            tooltip_pending_tb_ = -1;
+            tooltip_pending_info_close_ = false;
             tooltip_.hide();
             ::KillTimer(hwnd_, kTimerTooltip);
-            if (dirty) paint();
+            if (dirty) invalidate();
             return 0;
         }
         case WM_LBUTTONDBLCLK: {
@@ -335,21 +480,21 @@ LRESULT MainWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
             if (rect_contains(canvas_rect_, x, y) && canvas_.has_image()) {
                 canvas_.camera().toggle_fit_actual(true);
                 start_zoom_timer();
-                paint();
+                invalidate();
             }
             return 0;
         }
         case WM_LBUTTONDOWN: {
             tooltip_.hide();
             ::KillTimer(hwnd_, kTimerTooltip);
+            tooltip_pending_tb_ = -1;
+            tooltip_pending_info_close_ = false;
             float x = static_cast<float>(GET_X_LPARAM(lp)) / scale;
             float y = static_cast<float>(GET_Y_LPARAM(lp)) / scale;
 
             bool dirty = false;
-            bool close_info = false;
-            if (info_panel_.is_visible() && info_panel_.on_mouse_down(x, y, close_info, dirty)) {
-                if (close_info) toggle_info_panel();
-                else if (dirty) paint();
+            if (info_panel_.is_visible() && info_panel_.on_mouse_down(x, y, dirty)) {
+                if (dirty) invalidate();
                 ::SetCapture(hwnd_);
                 return 0;
             }
@@ -358,7 +503,7 @@ LRESULT MainWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
                 for (int i = 0; i < BtnCount; ++i) {
                     if (rect_contains(tb_rects_[i], x, y) && is_toolbar_btn_enabled(i)) {
                         pressed_tb_ = i;
-                        paint();
+                        invalidate();
                         ::SetCapture(hwnd_);
                         return 0;
                     }
@@ -375,7 +520,8 @@ LRESULT MainWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
                 canvas_.begin_pan(x, y);
                 if (canvas_.is_panning()) {
                     ::SetCapture(hwnd_);
-                    ::SetCursor(::LoadCursorW(nullptr, canvas_.cursor_id()));
+                    current_cursor_ = canvas_.cursor_id();
+                    ::SetCursor(::LoadCursorW(nullptr, current_cursor_));
                 }
                 stop_zoom_timer();
             }
@@ -387,10 +533,16 @@ LRESULT MainWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
             float y = static_cast<float>(GET_Y_LPARAM(lp)) / scale;
 
             bool dirty = false;
-            info_panel_.on_mouse_up(dirty);
+            bool close_info = false;
+            info_panel_.on_mouse_up(x, y, close_info, dirty);
+            if (close_info) {
+                toggle_info_panel();
+                return 0;
+            }
             if (canvas_.is_panning()) {
                 canvas_.end_pan();
-                ::SetCursor(::LoadCursorW(nullptr, canvas_.cursor_id()));
+                current_cursor_ = canvas_.cursor_id();
+                ::SetCursor(::LoadCursorW(nullptr, current_cursor_));
             }
             if (pressed_tb_ >= 0) {
                 int id = pressed_tb_;
@@ -400,7 +552,7 @@ LRESULT MainWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
                 }
                 dirty = true;
             }
-            if (dirty) paint();
+            if (dirty) invalidate();
             return 0;
         }
         case WM_MOUSEWHEEL: {
@@ -416,7 +568,7 @@ LRESULT MainWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
             if (info_panel_.is_visible() && rect_contains(info_panel_.bounds(), x, y)) {
                 bool dirty = false;
                 info_panel_.on_mouse_wheel(delta, dirty);
-                if (dirty) paint();
+                if (dirty) invalidate();
                 return 0;
             }
 
@@ -430,7 +582,7 @@ LRESULT MainWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
             if (canvas_.has_image()) {
                 if (canvas_.camera().wheel_zoom(delta, {x - canvas_rect_.left, y - canvas_rect_.top})) {
                     start_zoom_timer();
-                    paint();
+                    invalidate();
                 }
             }
             return 0;
@@ -450,30 +602,43 @@ LRESULT MainWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
                 if (!canvas_.camera().step_animation(dt)) {
                     stop_zoom_timer();
                 }
-                paint();
+                invalidate();
                 return 0;
             }
             if (wp == kTimerSpinner) {
                 spinner_angle_ = std::fmod(spinner_angle_ + 9.0f, 360.0f);
-                paint();
+                invalidate();
                 return 0;
             }
             if (wp == kTimerToast) {
                 ::KillTimer(hwnd_, kTimerToast);
                 toast_visible_ = false;
-                paint();
+                invalidate();
                 return 0;
             }
             if (wp == kTimerAnim) {
-                if (canvas_.tick_animation(rt_.dc.Get(), rc_, ::GetTickCount64())) {
-                    sync_anim_timer();
-                    paint();
+                const uint64_t now = ::GetTickCount64();
+                if (canvas_.tick_animation(rt_.dc.Get(), rc_, now)) {
+                    invalidate();
+                }
+                // Always re-arm for exact remaining delay (prevents early-wakeup double-delay stalls)
+                if (canvas_.is_playing_animation()) {
+                    ::SetTimer(hwnd_, kTimerAnim, canvas_.next_animation_delay_ms(now), nullptr);
+                } else {
+                    ::KillTimer(hwnd_, kTimerAnim);
                 }
                 return 0;
             }
             if (wp == kTimerTooltip) {
                 ::KillTimer(hwnd_, kTimerTooltip);
-                if (hovered_tb_ >= 0 && hovered_tb_ == tooltip_pending_tb_) {
+                if (tooltip_pending_info_close_ && info_panel_.is_visible() && info_panel_.is_close_hovered()) {
+                    const auto r = info_panel_.close_button_rect();
+                    POINT tl{static_cast<LONG>(std::lround(r.left * scale)), static_cast<LONG>(std::lround(r.top * scale))};
+                    POINT br{static_cast<LONG>(std::lround(r.right * scale)), static_cast<LONG>(std::lround(r.bottom * scale))};
+                    ::ClientToScreen(hwnd_, &tl);
+                    ::ClientToScreen(hwnd_, &br);
+                    tooltip_.show_for_rect(hwnd_, L"Close Properties (I)", {tl.x, tl.y, br.x, br.y}, theme_mgr_.palette());
+                } else if (hovered_tb_ >= 0 && hovered_tb_ == tooltip_pending_tb_) {
                     const auto& r = tb_rects_[hovered_tb_];
                     POINT tl{static_cast<LONG>(std::lround(r.left * scale)), static_cast<LONG>(std::lround(r.top * scale))};
                     POINT br{static_cast<LONG>(std::lround(r.right * scale)), static_cast<LONG>(std::lround(r.bottom * scale))};
@@ -501,6 +666,11 @@ LRESULT MainWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_CLOSE: {
+            // Defer close if a modal dialog or popup is currently on the call stack (prevents UAF!)
+            if (modal_depth_ > 0) {
+                close_pending_ = true;
+                return 0;
+            }
             if (settings_.remember_window_state()) {
                 if (is_fullscreen_) toggle_fullscreen();
                 WINDOWPLACEMENT wp_save{};
@@ -519,18 +689,25 @@ LRESULT MainWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
             cache_manager_.shutdown();
             theme_mgr_.remove_listener(this);
             theme_mgr_.untrack_window(hwnd_);
+            if (device_lost_listener_id_ != 0) {
+                rc_.remove_device_lost_listener(device_lost_listener_id_);
+                device_lost_listener_id_ = 0;
+            }
             ::DestroyWindow(hwnd_);
             return 0;
         }
         case WM_NCDESTROY: {
-            // Drain any unconsumed posted payloads cleanly
+            HWND closing_hwnd = hwnd_;
             MSG pending{};
-            while (::PeekMessageW(&pending, hwnd_, kMsgImageLoaded, kMsgRotationSaved, PM_REMOVE)) {
+            while (::PeekMessageW(&pending, closing_hwnd, kMsgImageLoaded, kMsgRotationSaved, PM_REMOVE)) {
                 if (pending.message == kMsgImageLoaded) delete reinterpret_cast<LoadedPayload*>(pending.lParam);
                 else if (pending.message == kMsgImageFailed) delete reinterpret_cast<FailedPayload*>(pending.lParam);
                 else if (pending.message == kMsgRotationSaved) delete reinterpret_cast<RotatedPayload*>(pending.lParam);
             }
+            ::SetWindowLongPtrW(closing_hwnd, GWLP_USERDATA, 0);
             hwnd_ = nullptr;
+            tooltip_.release_gpu_resources();
+            icons_.clear();
             rt_.reset();
             auto cb = std::move(on_closed_);
             if (cb) cb(this);
@@ -558,22 +735,24 @@ void MainWindow::update_layout() {
 
     toolbar_rect_ = {0.0f, work_h, w, h};
     if (!is_fullscreen_) {
+        const bool very_compact = (w < 510.0f);
         const bool compact = (w < 560.0f);
         const float gap = compact ? 2.0f : 6.0f;
         const float cy = toolbar_rect_.top + kToolbarHeight * 0.5f;
-        const float btn_sz = 32.0f;
+        const float btn_sz = very_compact ? 30.0f : 32.0f;
         const float sep_w = 1.0f;
+        const float pill_w = compact ? 48.0f : 52.0f;
+        const float edge_pad = very_compact ? 4.0f : 8.0f;
 
-        // Center cluster width: 9 icon buttons + 1 ZoomPill (52px) + 3 separators + 12 gaps
-        const float pill_w = 54.0f;
+        // Center cluster width: 9 icon buttons + 1 ZoomPill + 3 separators + 12 gaps
         const float center_w = 9.0f * btn_sz + pill_w + 3.0f * sep_w + 12.0f * gap;
-        float x = std::max(8.0f, (w - center_w) * 0.5f);
+        float x = std::max(edge_pad, (w - center_w) * 0.5f);
 
         // Right cluster (always anchored right)
         const float right_w = 3.0f * btn_sz + 2.0f * gap;
-        const float right_x = w - 8.0f - right_w;
-        if (x + center_w + 6.0f > right_x) {
-            x = std::max(4.0f, right_x - center_w - 6.0f);
+        const float right_x = w - edge_pad - right_w;
+        if (x + center_w + 4.0f > right_x) {
+            x = std::max(edge_pad, right_x - center_w - 4.0f);
         }
 
         auto place_btn = [&](int id, float bw, float bh) {
@@ -601,14 +780,16 @@ void MainWindow::update_layout() {
         place_btn(BtnSettings, btn_sz, btn_sz);
     }
 
-    // Empty overlay Open button centered inside canvas_rect_
     const float ecx = (canvas_rect_.left + canvas_rect_.right) * 0.5f;
     const float ecy = (canvas_rect_.top + canvas_rect_.bottom) * 0.5f;
     empty_open_btn_ = {ecx - 86.0f, ecy + 42.0f, ecx + 86.0f, ecy + 72.0f};
 }
 
 void MainWindow::paint() {
-    if (!rt_.valid()) return;
+    if (!rt_.valid()) {
+        handle_device_lost_recovery();
+        return;
+    }
     const auto& p = theme_mgr_.palette();
     const float w = static_cast<float>(rt_.pixel_width) * 96.0f / rt_.dpi;
     const float h = static_cast<float>(rt_.pixel_height) * 96.0f / rt_.dpi;
@@ -624,7 +805,7 @@ void MainWindow::paint() {
         D2D1_POINT_2F center{
             (canvas_rect_.left + canvas_rect_.right) * 0.5f,
             (canvas_rect_.top + canvas_rect_.bottom) * 0.5f};
-        fluent::draw_loading_spinner(rt_.dc.Get(), center, spinner_angle_, p);
+        fluent::draw_loading_spinner(rt_.dc.Get(), rc_, center, spinner_angle_, p);
     }
 
     if (toast_visible_ && !toast_text_.empty()) {
@@ -641,27 +822,13 @@ void MainWindow::paint() {
 
     HRESULT hr = rt_.dc->EndDraw();
     if (hr == D2DERR_RECREATE_TARGET) {
-        icons_.clear();
-        canvas_.release_gpu_resources();
-        if (rc_.recreate_device()) {
-            RECT cr{};
-            ::GetClientRect(hwnd_, &cr);
-            rc_.create_window_target(hwnd_, cr.right, cr.bottom, static_cast<float>(::GetDpiForWindow(hwnd_)), rt_);
-            canvas_.reupload_after_device_reset(rt_.dc.Get(), rc_);
-            if (current_path_.has_value()) cache_manager_.load_image(*current_path_);
-        }
+        handle_device_lost_recovery();
         return;
     }
-    hr = rc_.present(rt_, false);
+    const bool use_vsync = zoom_timer_active_ || is_loading_;
+    hr = rc_.present(rt_, use_vsync);
     if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
-        icons_.clear();
-        canvas_.release_gpu_resources();
-        if (rc_.recreate_device()) {
-            RECT cr{};
-            ::GetClientRect(hwnd_, &cr);
-            rc_.create_window_target(hwnd_, cr.right, cr.bottom, static_cast<float>(::GetDpiForWindow(hwnd_)), rt_);
-            if (current_path_.has_value()) cache_manager_.load_image(*current_path_);
-        }
+        handle_device_lost_recovery();
     }
 }
 
@@ -678,9 +845,13 @@ void MainWindow::paint_empty_overlay(const ThemePalette& p) {
 
     auto t_fmt = rc_.create_text_format(18.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     auto h_fmt = rc_.create_text_format(13.0f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-    rt_.dc->DrawTextW(L"No Image Open", 13, t_fmt.Get(), D2D1::RectF(cx - 200.0f, cy - 14.0f, cx + 200.0f, cy + 12.0f), pri_b.Get());
-    rt_.dc->DrawTextW(L"Drop an image anywhere or open one from disk", 44, h_fmt.Get(),
-                      D2D1::RectF(cx - 240.0f, cy + 14.0f, cx + 240.0f, cy + 36.0f), sec_b.Get());
+    if (t_fmt && pri_b) {
+        rt_.dc->DrawTextW(L"No Image Open", 13, t_fmt.Get(), D2D1::RectF(cx - 200.0f, cy - 14.0f, cx + 200.0f, cy + 12.0f), pri_b.Get());
+    }
+    if (h_fmt && sec_b) {
+        rt_.dc->DrawTextW(L"Drop an image anywhere or open one from disk", 44, h_fmt.Get(),
+                          D2D1::RectF(cx - 240.0f, cy + 14.0f, cx + 240.0f, cy + 36.0f), sec_b.Get());
+    }
 
     fluent::draw_button(rt_.dc.Get(), rc_, empty_open_btn_, L"Open Image (Ctrl+O)",
                         ButtonVariant::Primary, {.hovered = hovered_empty_btn_}, p);
@@ -695,20 +866,18 @@ void MainWindow::paint_toolbar(float w, float h, const ThemePalette& p) {
     rt_.dc->FillRectangle(toolbar_rect_, bg_b.Get());
     rt_.dc->FillRectangle(D2D1::RectF(0.0f, toolbar_rect_.top, w, toolbar_rect_.top + 1.0f), div_b.Get());
 
-    // Left metadata label (hidden when w < 720px per responsive spec)
+    // Left metadata label (hidden when w < 720px per responsive spec, ellipsis-trimmed cleanly)
     if (w >= 720.0f) {
         std::wstring meta = build_toolbar_meta_text();
         if (!meta.empty()) {
-            auto fmt = rc_.create_text_format(12.0f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            if (fmt) {
-                fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            auto fmt = rc_.create_ellipsis_text_format(12.0f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            if (fmt && sec_b) {
                 D2D1_RECT_F mr{10.0f, toolbar_rect_.top, std::max(10.0f, tb_rects_[BtnPrev].left - 8.0f), h};
                 rt_.dc->DrawTextW(meta.c_str(), static_cast<UINT32>(meta.size()), fmt.Get(), mr, sec_b.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
             }
         }
     }
 
-    // Separators (1px wide, 10px vertical margin inside 42px bar)
     auto draw_sep_between = [&](int left_btn, int right_btn) {
         float sx = (tb_rects_[left_btn].right + tb_rects_[right_btn].left) * 0.5f;
         rt_.dc->FillRectangle(D2D1::RectF(sx - 0.5f, toolbar_rect_.top + 10.0f, sx + 0.5f, h - 10.0f), div_b.Get());
@@ -767,7 +936,7 @@ std::wstring MainWindow::build_toolbar_meta_text() const {
         if (is_loading_) {
             std::wstring ext = current_path_->extension().wstring();
             if (!ext.empty() && ext[0] == L'.') ext.erase(ext.begin());
-            for (wchar_t& c : ext) c = static_cast<wchar_t>(std::towupper(c));
+            for (wchar_t& c : ext) if (c >= L'a' && c <= L'z') c = static_cast<wchar_t>(c - L'a' + L'A');
             return prefix + (ext.empty() ? L"IMAGE" : ext) + L"  •  Loading...";
         }
         return {};
@@ -775,7 +944,7 @@ std::wstring MainWindow::build_toolbar_meta_text() const {
     const auto& m = *current_meta_;
     std::wstring ext = current_path_->extension().wstring();
     if (!ext.empty() && ext[0] == L'.') ext.erase(ext.begin());
-    for (wchar_t& c : ext) c = static_cast<wchar_t>(std::towupper(c));
+    for (wchar_t& c : ext) if (c >= L'a' && c <= L'z') c = static_cast<wchar_t>(c - L'a' + L'A');
     if (ext.empty()) ext = win32::utf8_to_wide(m.image_format);
     return prefix + ext + L"  •  " +
            std::to_wstring(m.width) + L" × " + std::to_wstring(m.height) + L"  •  " +
@@ -824,9 +993,9 @@ void MainWindow::handle_toolbar_click(int id) {
     switch (id) {
         case BtnPrev: navigate_step(-1); break;
         case BtnNext: navigate_step(1); break;
-        case BtnZoomOut: canvas_.camera().zoom_out(true); start_zoom_timer(); paint(); break;
-        case BtnZoomPill: canvas_.camera().toggle_fit_actual(true); start_zoom_timer(); paint(); break;
-        case BtnZoomIn: canvas_.camera().zoom_in(true); start_zoom_timer(); paint(); break;
+        case BtnZoomOut: canvas_.camera().zoom_out(true); start_zoom_timer(); invalidate(); break;
+        case BtnZoomPill: canvas_.camera().toggle_fit_actual(true); start_zoom_timer(); invalidate(); break;
+        case BtnZoomIn: canvas_.camera().zoom_in(true); start_zoom_timer(); invalidate(); break;
         case BtnRotateLeft: rotate_current(-1); break;
         case BtnRotateRight: rotate_current(1); break;
         case BtnEdit: open_edit_menu(); break;
@@ -840,6 +1009,8 @@ void MainWindow::handle_toolbar_click(int id) {
 }
 
 void MainWindow::handle_keydown(WPARAM vk) {
+    const bool alt = (::GetKeyState(VK_MENU) & 0x8000) != 0;
+    if (alt) return;
     const bool ctrl = (::GetKeyState(VK_CONTROL) & 0x8000) != 0;
     const bool shift = (::GetKeyState(VK_SHIFT) & 0x8000) != 0;
 
@@ -853,6 +1024,10 @@ void MainWindow::handle_keydown(WPARAM vk) {
             case VK_OEM_COMMA: open_settings_dialog(); return;
             case 'C': copy_action(); return;
             case 'V': paste_from_clipboard(); return;
+            case '0': case VK_NUMPAD0: canvas_.camera().fit_to_window(true); start_zoom_timer(); invalidate(); return;
+            case '1': case VK_NUMPAD1: canvas_.camera().zoom_actual_size(true); start_zoom_timer(); invalidate(); return;
+            case VK_OEM_PLUS: case VK_ADD: canvas_.camera().zoom_in(true); start_zoom_timer(); invalidate(); return;
+            case VK_OEM_MINUS: case VK_SUBTRACT: canvas_.camera().zoom_out(true); start_zoom_timer(); invalidate(); return;
             default: break;
         }
     }
@@ -862,10 +1037,10 @@ void MainWindow::handle_keydown(WPARAM vk) {
             case VK_RIGHT: navigate_step(1); return;
             case VK_HOME: navigate_first(); return;
             case VK_END: navigate_last(); return;
-            case '0': case VK_NUMPAD0: canvas_.camera().fit_to_window(true); start_zoom_timer(); paint(); return;
-            case '1': case VK_NUMPAD1: canvas_.camera().zoom_actual_size(true); start_zoom_timer(); paint(); return;
-            case VK_OEM_PLUS: case VK_ADD: canvas_.camera().zoom_in(true); start_zoom_timer(); paint(); return;
-            case VK_OEM_MINUS: case VK_SUBTRACT: canvas_.camera().zoom_out(true); start_zoom_timer(); paint(); return;
+            case '0': case VK_NUMPAD0: canvas_.camera().fit_to_window(true); start_zoom_timer(); invalidate(); return;
+            case '1': case VK_NUMPAD1: canvas_.camera().zoom_actual_size(true); start_zoom_timer(); invalidate(); return;
+            case VK_OEM_PLUS: case VK_ADD: canvas_.camera().zoom_in(true); start_zoom_timer(); invalidate(); return;
+            case VK_OEM_MINUS: case VK_SUBTRACT: canvas_.camera().zoom_out(true); start_zoom_timer(); invalidate(); return;
             case 'R': rotate_current(shift ? -1 : 1); return;
             case VK_DELETE: delete_current_image(); return;
             case 'I': toggle_info_panel(); return;
@@ -887,7 +1062,7 @@ void MainWindow::open_image(const std::filesystem::path& path) {
 
     settings_.set_last_directory(target.parent_path().wstring());
     auto folder = scan_directory(target.parent_path());
-    auto it = std::find(folder.begin(), folder.end(), target);
+    auto it = std::find_if(folder.begin(), folder.end(), [&](const auto& p) { return paths_equal_icase(p, target); });
     if (it != folder.end()) {
         current_index_ = static_cast<int>(std::distance(folder.begin(), it));
     } else {
@@ -899,6 +1074,7 @@ void MainWindow::open_image(const std::filesystem::path& path) {
 }
 
 void MainWindow::load_current_index() {
+    stop_zoom_timer();
     if (image_list_.empty() || current_index_ < 0 || current_index_ >= static_cast<int>(image_list_.size())) {
         set_loading(false);
         current_path_.reset();
@@ -907,7 +1083,7 @@ void MainWindow::load_current_index() {
         ::KillTimer(hwnd_, kTimerAnim);
         info_panel_.set_metadata(std::nullopt);
         ::SetWindowTextW(hwnd_, L"Viewra");
-        paint();
+        invalidate();
         return;
     }
 
@@ -919,36 +1095,36 @@ void MainWindow::load_current_index() {
     ::KillTimer(hwnd_, kTimerAnim);
     info_panel_.set_metadata(std::nullopt);
     set_loading(true);
-    paint();
+    invalidate();
     cache_manager_.load_image(target);
 }
 
 void MainWindow::on_image_loaded_ui(std::filesystem::path path, LoadedImage loaded) {
-    if (!current_path_.has_value() || *current_path_ != path) return;
+    if (!current_path_.has_value() || !paths_equal_icase(*current_path_, path)) return;
     set_loading(false);
     current_meta_ = loaded.metadata;
-    if (loaded.metadata.has_value() && loaded.metadata->is_animated && !loaded.raw_bytes.empty()) {
-        canvas_.set_animated_image(rt_.dc.Get(), rc_, loaded.image, std::move(loaded.raw_bytes), path.extension().wstring(), true);
+    if (loaded.metadata.has_value() && loaded.metadata->is_animated && loaded.anim_frames.size() > 1) {
+        canvas_.set_animated_image(rt_.dc.Get(), rc_, loaded.image, std::move(loaded.anim_frames), true);
         sync_anim_timer();
     } else {
-        canvas_.set_image(rt_.dc.Get(), rc_, loaded.image, true);
+        canvas_.set_image(rt_.dc.Get(), rc_, loaded.image, true, false);
     }
     info_panel_.set_metadata(current_meta_);
-    paint();
+    invalidate();
 }
 
 void MainWindow::on_image_load_failed_ui(std::filesystem::path path, std::string error) {
-    if (!current_path_.has_value() || *current_path_ != path) return;
+    if (!current_path_.has_value() || !paths_equal_icase(*current_path_, path)) return;
     set_loading(false);
     current_meta_.reset();
     canvas_.clear();
     info_panel_.set_metadata(std::nullopt);
-    paint();
+    invalidate();
     show_toast(error.empty() ? L"Failed to load image." : win32::utf8_to_wide(error), 3200);
 }
 
 void MainWindow::on_rotation_saved_ui(std::filesystem::path path, bool ok, std::string message) {
-    if (!current_path_.has_value() || *current_path_ != path) return;
+    if (!current_path_.has_value() || !paths_equal_icase(*current_path_, path)) return;
     if (!ok && !message.empty()) {
         show_toast(win32::utf8_to_wide(message), 2800);
     } else if (ok && current_meta_.has_value()) {
@@ -956,8 +1132,11 @@ void MainWindow::on_rotation_saved_ui(std::filesystem::path path, bool ok, std::
         if (auto sz = std::filesystem::file_size(path, ec); !ec) {
             current_meta_->file_size = sz;
         }
+        if (int64_t mt = query_file_mtime_unix(path); mt > 0) {
+            current_meta_->modified_timestamp = mt;
+        }
         info_panel_.set_metadata(current_meta_);
-        paint();
+        invalidate();
     }
 }
 
@@ -1005,7 +1184,7 @@ void MainWindow::navigate_last() {
 
 void MainWindow::rotate_current(int delta_cw) {
     if (!canvas_.has_image()) return;
-    canvas_.rotate_visual_90(rt_.dc.Get(), rc_, delta_cw);
+    canvas_.rotate_visual_90(delta_cw);
     if (current_path_.has_value()) {
         cache_manager_.request_rotation(*current_path_, delta_cw);
     }
@@ -1013,20 +1192,24 @@ void MainWindow::rotate_current(int delta_cw) {
         std::swap(current_meta_->width, current_meta_->height);
         info_panel_.set_metadata(current_meta_);
     }
-    paint();
+    invalidate();
 }
 
 void MainWindow::open_file_dialog() {
+    ModalGuard guard(*this);
     if (auto chosen = win32::open_image_file_dialog(hwnd_, settings_.last_directory())) {
         open_image(*chosen);
     }
 }
 
 bool MainWindow::prompt_save_as_buffer(const ImageBuffer& buf, const std::wstring& toast_prefix) {
+    ModalGuard guard(*this);
     auto dest = win32::save_image_file_dialog(hwnd_, current_path_.has_value() ? &(*current_path_) : nullptr);
     if (!dest.has_value()) return false;
 
+    HCURSOR prev_cur = ::SetCursor(::LoadCursorW(nullptr, IDC_WAIT));
     auto [ok, msg] = save_image_to_path(buf, *dest, 92, current_path_.has_value() ? &(*current_path_) : nullptr);
+    ::SetCursor(prev_cur);
     if (!ok) {
         show_toast(win32::utf8_to_wide(msg), 3200);
         return false;
@@ -1037,11 +1220,11 @@ bool MainWindow::prompt_save_as_buffer(const ImageBuffer& buf, const std::wstrin
     if (ec) resolved = *dest;
     if (!current_path_.has_value()) {
         open_image(resolved);
-    } else if (resolved == *current_path_) {
+    } else if (paths_equal_icase(resolved, *current_path_)) {
         apply_saved_buffer_to_current(buf, resolved);
-    } else if (resolved.parent_path() == current_path_->parent_path()) {
+    } else if (paths_equal_icase(resolved.parent_path(), current_path_->parent_path())) {
         auto folder = scan_directory(current_path_->parent_path());
-        auto it = std::find(folder.begin(), folder.end(), *current_path_);
+        auto it = std::find_if(folder.begin(), folder.end(), [&](const auto& p) { return paths_equal_icase(p, *current_path_); });
         if (it != folder.end()) {
             image_list_ = std::move(folder);
             current_index_ = static_cast<int>(std::distance(image_list_.begin(), it));
@@ -1052,7 +1235,7 @@ bool MainWindow::prompt_save_as_buffer(const ImageBuffer& buf, const std::wstrin
 }
 
 void MainWindow::apply_saved_buffer_to_current(const ImageBuffer& buf, const std::filesystem::path& path) {
-    canvas_.set_image(rt_.dc.Get(), rc_, buf, true);
+    canvas_.set_image(rt_.dc.Get(), rc_, buf, true, false);
     ::KillTimer(hwnd_, kTimerAnim);
     if (current_meta_.has_value()) {
         current_meta_->width = buf.width;
@@ -1066,7 +1249,7 @@ void MainWindow::apply_saved_buffer_to_current(const ImageBuffer& buf, const std
         }
         info_panel_.set_metadata(current_meta_);
     }
-    paint();
+    invalidate();
 }
 
 bool MainWindow::commit_edited_buffer(const ImageBuffer& edited, bool save_as, const std::wstring& action_label) {
@@ -1074,8 +1257,10 @@ bool MainWindow::commit_edited_buffer(const ImageBuffer& edited, bool save_as, c
     if (save_as || !current_path_.has_value()) {
         return prompt_save_as_buffer(edited, action_label + L" & saved as");
     }
+    HCURSOR prev_cur = ::SetCursor(::LoadCursorW(nullptr, IDC_WAIT));
     cache_manager_.flush_pending_saves(true);
     auto [ok, msg] = save_image_to_path(edited, *current_path_, 92, &(*current_path_));
+    ::SetCursor(prev_cur);
     if (!ok) {
         show_toast(win32::utf8_to_wide(msg), 3200);
         return false;
@@ -1094,21 +1279,26 @@ void MainWindow::save_image_as() {
 
 void MainWindow::open_edit_menu() {
     if (!canvas_.has_image()) return;
-    const float scale = rt_.dpi / 96.0f;
-    const auto& r = tb_rects_[BtnEdit];
-    POINT anchor{static_cast<LONG>(std::lround(r.left * scale)),
-                 static_cast<LONG>(std::lround((r.top - 4.0f) * scale))};
-    ::ClientToScreen(hwnd_, &anchor);
+    int sel = -1;
+    {
+        ModalGuard guard(*this);
+        const float scale = rt_.dpi / 96.0f;
+        const auto& r = tb_rects_[BtnEdit];
+        POINT anchor{static_cast<LONG>(std::lround(r.left * scale)),
+                     static_cast<LONG>(std::lround((r.top - 4.0f) * scale))};
+        ::ClientToScreen(hwnd_, &anchor);
 
-    std::vector<PopupMenuItem> items = {
-        {L"Save as...", IconId::SaveAs, true, true, false},
-        {L"Resize...", IconId::Resize, true, true, false},
-        {L"Crop...", IconId::Crop, true, true, false},
-        {L"Transform...", IconId::Transform, true, true, false},
-    };
-    int sel = show_fluent_popup_menu(hwnd_, rc_, theme_mgr_.palette(), items, anchor, true, 136);
-    hovered_tb_ = -1;
-    paint();
+        std::vector<PopupMenuItem> items = {
+            {L"Save as...", IconId::SaveAs, true, true, false},
+            {L"Resize...", IconId::Resize, true, true, false},
+            {L"Crop...", IconId::Crop, true, true, false},
+            {L"Transform...", IconId::Transform, true, true, false},
+        };
+        sel = show_fluent_popup_menu(hwnd_, rc_, theme_mgr_.palette(), items, anchor, true, 136);
+        hovered_tb_ = -1;
+        invalidate();
+    }
+    if (close_pending_) return;
     if (sel == 0) save_image_as();
     else if (sel == 1) open_resize_dialog();
     else if (sel == 2) open_crop_dialog();
@@ -1117,32 +1307,51 @@ void MainWindow::open_edit_menu() {
 
 void MainWindow::open_resize_dialog() {
     if (!canvas_.has_image()) return;
+    ModalGuard guard(*this);
     cache_manager_.flush_pending_saves(true);
     const bool was_anim = canvas_.is_playing_animation();
-    if (was_anim) canvas_.set_animation_paused(true);
+    if (was_anim) {
+        canvas_.set_animation_paused(true);
+        sync_anim_timer();
+    }
 
     auto buf = canvas_.capture_current_buffer(rt_.dc.Get(), rc_);
-    if (buf.empty()) { if (was_anim) canvas_.set_animation_paused(false); return; }
+    if (buf.empty()) {
+        if (was_anim) { canvas_.set_animation_paused(false); sync_anim_timer(); }
+        return;
+    }
 
     auto [allow_ow, reason] = current_path_.has_value()
                                   ? can_overwrite_in_place(*current_path_)
                                   : std::make_pair(false, std::string("Clipboard image has no source file; use Save As."));
     auto res = show_resize_dialog(hwnd_, rc_, theme_mgr_, buf.width, buf.height, allow_ow, win32::utf8_to_wide(reason));
     if (res.mode != EditSaveMode::Cancelled) {
+        HCURSOR prev_cur = ::SetCursor(::LoadCursorW(nullptr, IDC_WAIT));
         auto resized = resize_buffer_lanczos3(buf, res.width, res.height);
+        ::SetCursor(prev_cur);
         commit_edited_buffer(resized, res.mode == EditSaveMode::SaveAs, L"Resized");
     }
-    if (was_anim) canvas_.set_animation_paused(false);
+    if (was_anim) {
+        canvas_.set_animation_paused(false);
+        sync_anim_timer();
+    }
 }
 
 void MainWindow::open_crop_dialog() {
     if (!canvas_.has_image()) return;
+    ModalGuard guard(*this);
     cache_manager_.flush_pending_saves(true);
     const bool was_anim = canvas_.is_playing_animation();
-    if (was_anim) canvas_.set_animation_paused(true);
+    if (was_anim) {
+        canvas_.set_animation_paused(true);
+        sync_anim_timer();
+    }
 
     auto buf = canvas_.capture_current_buffer(rt_.dc.Get(), rc_);
-    if (buf.empty()) { if (was_anim) canvas_.set_animation_paused(false); return; }
+    if (buf.empty()) {
+        if (was_anim) { canvas_.set_animation_paused(false); sync_anim_timer(); }
+        return;
+    }
 
     auto [allow_ow, reason] = current_path_.has_value()
                                   ? can_overwrite_in_place(*current_path_)
@@ -1152,32 +1361,49 @@ void MainWindow::open_crop_dialog() {
         auto cropped = crop_buffer(buf, res.x, res.y, res.width, res.height);
         commit_edited_buffer(cropped, res.mode == EditSaveMode::SaveAs, L"Cropped");
     }
-    if (was_anim) canvas_.set_animation_paused(false);
+    if (was_anim) {
+        canvas_.set_animation_paused(false);
+        sync_anim_timer();
+    }
 }
 
 void MainWindow::open_transform_dialog() {
     if (!canvas_.has_image()) return;
+    ModalGuard guard(*this);
     cache_manager_.flush_pending_saves(true);
     const bool was_anim = canvas_.is_playing_animation();
-    if (was_anim) canvas_.set_animation_paused(true);
+    if (was_anim) {
+        canvas_.set_animation_paused(true);
+        sync_anim_timer();
+    }
 
     auto buf = canvas_.capture_current_buffer(rt_.dc.Get(), rc_);
-    if (buf.empty()) { if (was_anim) canvas_.set_animation_paused(false); return; }
+    if (buf.empty()) {
+        if (was_anim) { canvas_.set_animation_paused(false); sync_anim_timer(); }
+        return;
+    }
 
     auto [allow_ow, reason] = current_path_.has_value()
                                   ? can_overwrite_in_place(*current_path_)
                                   : std::make_pair(false, std::string("Clipboard image has no source file; use Save As."));
     auto res = show_transform_dialog(hwnd_, rc_, theme_mgr_, buf, allow_ow, win32::utf8_to_wide(reason));
     if (res.mode != EditSaveMode::Cancelled) {
+        HCURSOR prev_cur = ::SetCursor(::LoadCursorW(nullptr, IDC_WAIT));
         auto xformed = transform_buffer(buf, res.rot90_steps, res.flip_h, res.flip_v, res.angle_deg);
+        ::SetCursor(prev_cur);
         commit_edited_buffer(xformed, res.mode == EditSaveMode::SaveAs, L"Transformed");
     }
-    if (was_anim) canvas_.set_animation_paused(false);
+    if (was_anim) {
+        canvas_.set_animation_paused(false);
+        sync_anim_timer();
+    }
 }
 
 void MainWindow::open_settings_dialog() {
+    ModalGuard guard(*this);
     show_settings_dialog(hwnd_, rc_, theme_mgr_, settings_, file_assoc_);
-    paint();
+    wheel_nav_.reset();
+    invalidate();
 }
 
 void MainWindow::copy_action() {
@@ -1209,6 +1435,7 @@ void MainWindow::paste_from_clipboard() {
     cache_manager_.flush_pending_saves(false);
     cache_manager_.cancel_active_load();
     set_loading(false);
+    stop_zoom_timer();
 
     current_path_.reset();
     image_list_.clear();
@@ -1227,9 +1454,10 @@ void MainWindow::paste_from_clipboard() {
     current_meta_ = std::move(meta);
 
     ::SetWindowTextW(hwnd_, L"Clipboard Image");
-    canvas_.set_image(rt_.dc.Get(), rc_, clip.image, true);
+    // Keep CPU backup for clipboard images so they survive GPU device resets
+    canvas_.set_image(rt_.dc.Get(), rc_, clip.image, true, /*keep_cpu_backup=*/true);
     info_panel_.set_metadata(current_meta_);
-    paint();
+    invalidate();
     show_toast(L"Pasted image from clipboard.");
 }
 
@@ -1238,11 +1466,13 @@ void MainWindow::delete_current_image() {
     const auto target = *current_path_;
 
     if (settings_.confirm_delete()) {
+        ModalGuard guard(*this);
         std::wstring msg = L"Move \"" + target.filename().wstring() + L"\" to the Recycle Bin?";
         if (!show_confirm_dialog(hwnd_, rc_, theme_mgr_, L"Move to Recycle Bin", msg)) {
             return;
         }
     }
+    if (close_pending_) return;
 
     cache_manager_.cancel_active_load();
     cache_manager_.invalidate(target);
@@ -1277,16 +1507,24 @@ void MainWindow::show_in_explorer() {
 
 void MainWindow::toggle_info_panel() {
     info_panel_.set_visible(!info_panel_.is_visible());
+    tooltip_.hide();
+    ::KillTimer(hwnd_, kTimerTooltip);
+    tooltip_pending_info_close_ = false;
     update_layout();
-    paint();
+    invalidate();
 }
 
 void MainWindow::toggle_fullscreen() {
+    tooltip_.hide();
+    ::KillTimer(hwnd_, kTimerTooltip);
+    tooltip_pending_tb_ = -1;
+    tooltip_pending_info_close_ = false;
+
     if (!is_fullscreen_) {
-        was_maximized_before_fs_ = (::IsZoomed(hwnd_) != FALSE);
+        saved_placement_.length = sizeof(saved_placement_);
+        ::GetWindowPlacement(hwnd_, &saved_placement_);
         saved_style_ = static_cast<DWORD>(::GetWindowLongPtrW(hwnd_, GWL_STYLE));
         saved_ex_style_ = static_cast<DWORD>(::GetWindowLongPtrW(hwnd_, GWL_EXSTYLE));
-        ::GetWindowRect(hwnd_, &saved_window_rect_);
 
         HMONITOR mon = ::MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
         MONITORINFO mi{sizeof(mi)};
@@ -1294,7 +1532,7 @@ void MainWindow::toggle_fullscreen() {
 
         is_fullscreen_ = true;
         canvas_.camera().set_fill_viewport_on_fit(true);
-        ::SetWindowLongPtrW(hwnd_, GWL_STYLE, saved_style_ & ~(WS_CAPTION | WS_THICKFRAME));
+        ::SetWindowLongPtrW(hwnd_, GWL_STYLE, saved_style_ & ~(WS_OVERLAPPEDWINDOW | WS_MAXIMIZE));
         ::SetWindowLongPtrW(hwnd_, GWL_EXSTYLE, saved_ex_style_ & ~(WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE | WS_EX_STATICEDGE));
         ::SetWindowPos(hwnd_, HWND_TOP,
                        mi.rcMonitor.left, mi.rcMonitor.top,
@@ -1303,25 +1541,19 @@ void MainWindow::toggle_fullscreen() {
                        SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
         update_layout();
         canvas_.camera().fit_to_window(false);
-        paint();
+        invalidate();
     } else {
         is_fullscreen_ = false;
         canvas_.camera().set_fill_viewport_on_fit(false);
-        ::SetWindowLongPtrW(hwnd_, GWL_STYLE, saved_style_);
+        ::SetWindowLongPtrW(hwnd_, GWL_STYLE, saved_style_ & ~WS_MAXIMIZE);
         ::SetWindowLongPtrW(hwnd_, GWL_EXSTYLE, saved_ex_style_);
-        if (was_maximized_before_fs_) {
-            ::ShowWindow(hwnd_, SW_SHOWMAXIMIZED);
-        } else {
-            ::SetWindowPos(hwnd_, nullptr,
-                           saved_window_rect_.left, saved_window_rect_.top,
-                           saved_window_rect_.right - saved_window_rect_.left,
-                           saved_window_rect_.bottom - saved_window_rect_.top,
-                           SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
-        }
+        ::SetWindowPlacement(hwnd_, &saved_placement_);
+        ::SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0,
+                       SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
         theme_mgr_.apply_window_titlebar(hwnd_);
         update_layout();
         if (canvas_.camera().is_fit_mode()) canvas_.camera().fit_to_window(false);
-        paint();
+        invalidate();
     }
 }
 
@@ -1334,16 +1566,17 @@ void MainWindow::handle_escape() {
 }
 
 void MainWindow::show_toast(const std::wstring& text, UINT duration_ms) {
-    if (text.empty()) return;
+    if (!hwnd_ || text.empty()) return;
     toast_text_ = text;
     toast_visible_ = true;
     if (duration_ms > 0) ::SetTimer(hwnd_, kTimerToast, duration_ms, nullptr);
     else ::KillTimer(hwnd_, kTimerToast);
-    paint();
+    invalidate();
 }
 
 void MainWindow::set_loading(bool loading) {
     is_loading_ = loading;
+    if (!hwnd_) return;
     if (loading) {
         ::SetTimer(hwnd_, kTimerSpinner, 16, nullptr);
     } else {
@@ -1352,7 +1585,7 @@ void MainWindow::set_loading(bool loading) {
 }
 
 void MainWindow::start_zoom_timer() {
-    if (!canvas_.camera().is_animating()) return;
+    if (!hwnd_ || !canvas_.camera().is_animating()) return;
     if (!zoom_timer_active_) {
         zoom_timer_active_ = true;
         ::QueryPerformanceCounter(&zoom_last_qpc_);
@@ -1363,13 +1596,14 @@ void MainWindow::start_zoom_timer() {
 void MainWindow::stop_zoom_timer() {
     if (zoom_timer_active_) {
         zoom_timer_active_ = false;
-        ::KillTimer(hwnd_, kTimerZoom);
+        if (hwnd_) ::KillTimer(hwnd_, kTimerZoom);
     }
 }
 
 void MainWindow::sync_anim_timer() {
+    if (!hwnd_) return;
     if (canvas_.is_playing_animation()) {
-        ::SetTimer(hwnd_, kTimerAnim, canvas_.next_animation_delay_ms(), nullptr);
+        ::SetTimer(hwnd_, kTimerAnim, canvas_.next_animation_delay_ms(::GetTickCount64()), nullptr);
     } else {
         ::KillTimer(hwnd_, kTimerAnim);
     }

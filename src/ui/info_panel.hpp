@@ -31,10 +31,11 @@ public:
 
     void paint(ID2D1DeviceContext5* dc, const RenderContext& rc, IconRenderer& icons, const ThemePalette& p);
 
-    // Interaction; returns true if close button was clicked
+    // Interaction; close triggers on mouse-up inside close button
     bool on_mouse_move(float x, float y, bool& need_repaint);
-    bool on_mouse_down(float x, float y, bool& close_clicked, bool& need_repaint);
-    void on_mouse_up(bool& need_repaint);
+    bool on_mouse_down(float x, float y, bool& need_repaint);
+    void on_mouse_up(float x, float y, bool& close_clicked, bool& need_repaint);
+    void cancel_drag(bool& need_repaint);
     bool on_mouse_wheel(int delta, bool& need_repaint);
     void on_mouse_leave(bool& need_repaint);
 

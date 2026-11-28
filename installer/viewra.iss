@@ -121,7 +121,7 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Comment: 
   'Root: HKA; Subkey: "Software\Classes\' + MyAppProgId + '.' + KeySuffix + '\shell\open"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "' + MyAppName + '"; Flags: uninsdeletekey; Tasks: associate' + NewLine + \
   'Root: HKA; Subkey: "Software\Classes\' + MyAppProgId + '.' + KeySuffix + '\shell\open"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\' + MyAppExeName + ',0"; Flags: uninsdeletekey; Tasks: associate' + NewLine + \
   'Root: HKA; Subkey: "Software\Classes\' + MyAppProgId + '.' + KeySuffix + '\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\' + MyAppExeName + '"" ""%1"""; Flags: uninsdeletekey; Tasks: associate' + NewLine + \
-  'Root: HKA; Subkey: "Software\Classes\' + Ext + '"; ValueType: string; ValueName: ""; ValueData: "' + MyAppProgId + '.' + KeySuffix + '"; Flags: createvalueifdoesntexist uninsdeletevalue; Tasks: associate' + NewLine + \
+  'Root: HKA; Subkey: "Software\Classes\' + Ext + '"; ValueType: string; ValueName: ""; ValueData: "' + MyAppProgId + '.' + KeySuffix + '"; Flags: createvalueifdoesntexist; Tasks: associate' + NewLine + \
   'Root: HKA; Subkey: "Software\Classes\' + Ext + '\OpenWithProgids"; ValueType: string; ValueName: "' + MyAppProgId + '.' + KeySuffix + '"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associate' + NewLine + \
   'Root: HKA; Subkey: "Software\' + MyAppName + '\Capabilities\FileAssociations"; ValueType: string; ValueName: "' + Ext + '"; ValueData: "' + MyAppProgId + '.' + KeySuffix + '"; Flags: uninsdeletekey; Tasks: associate' + NewLine + \
   'Root: HKA; Subkey: "Software\Classes\Applications\' + MyAppExeName + '\SupportedTypes"; ValueType: string; ValueName: "' + Ext + '"; ValueData: ""; Flags: uninsdeletekey; Tasks: openwith' + NewLine + \
@@ -193,17 +193,25 @@ begin
     Ext := Exts[I];
     Suffix := Copy(Ext, 2, Length(Ext) - 1);
     ProgId := '{#MyAppProgId}.' + Suffix;
+    if RegQueryStringValue(HKEY_CURRENT_USER, 'Software\Classes\' + Ext, '', CurDefault) then
+    begin
+      if CompareText(CurDefault, ProgId) = 0 then
+        RegDeleteValue(HKEY_CURRENT_USER, 'Software\Classes\' + Ext, '');
+    end;
+    if IsAdminInstallMode then
+    begin
+      if RegQueryStringValue(HKEY_LOCAL_MACHINE, 'Software\Classes\' + Ext, '', CurDefault) then
+      begin
+        if CompareText(CurDefault, ProgId) = 0 then
+          RegDeleteValue(HKEY_LOCAL_MACHINE, 'Software\Classes\' + Ext, '');
+      end;
+    end;
     if RegQueryStringValue(HKEY_CURRENT_USER, 'Software\Classes\' + ProgId + '\shell\open\command', '', Cmd) then
     begin
       if Pos(ExpectedExe, AnsiLowercase(Cmd)) > 0 then
       begin
         RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, 'Software\Classes\' + ProgId);
         RegDeleteValue(HKEY_CURRENT_USER, 'Software\Classes\' + Ext + '\OpenWithProgids', ProgId);
-        if RegQueryStringValue(HKEY_CURRENT_USER, 'Software\Classes\' + Ext, '', CurDefault) then
-        begin
-          if CompareText(CurDefault, ProgId) = 0 then
-            RegDeleteValue(HKEY_CURRENT_USER, 'Software\Classes\' + Ext, '');
-        end;
       end;
     end;
   end;

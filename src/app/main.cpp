@@ -23,8 +23,8 @@
 namespace {
 
 int run_self_test(const std::filesystem::path& report_path) {
+    const bool com_init = SUCCEEDED(::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));
     try {
-        ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
         auto dir = std::filesystem::temp_directory_path() / L"viewra_cpp_selftest";
         std::error_code ec;
         std::filesystem::create_directories(dir, ec);
@@ -55,12 +55,12 @@ int run_self_test(const std::filesystem::path& report_path) {
         std::filesystem::remove_all(dir, ec);
         std::ofstream out(report_path, std::ios::binary | std::ios::trunc);
         out << "OK: Image Loader + HEIF ready";
-        ::CoUninitialize();
+        if (com_init) ::CoUninitialize();
         return 0;
     } catch (const std::exception& ex) {
         std::ofstream out(report_path, std::ios::binary | std::ios::trunc);
         out << "FAIL: " << ex.what();
-        ::CoUninitialize();
+        if (com_init) ::CoUninitialize();
         return 1;
     }
 }
@@ -117,13 +117,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     // 4. Primary process initialization
     ::SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     ::SetCurrentProcessExplicitAppUserModelID(L"Viewra.DesktopImageViewer.1");
-    ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    const bool com_init = SUCCEEDED(::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));
 
     {
         viewra::ui::RenderContext render_ctx;
         if (!render_ctx.initialize()) {
             ::MessageBoxW(nullptr, L"Failed to initialize Direct2D / Direct3D11 graphics.", L"Viewra", MB_ICONERROR | MB_OK);
-            ::CoUninitialize();
+            if (com_init) ::CoUninitialize();
             return 1;
         }
 
@@ -143,7 +143,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         coordinator.shutdown();
     }
 
-    ::CoUninitialize();
+    if (com_init) ::CoUninitialize();
     primary_lock.unlock();
     return 0;
 }

@@ -118,6 +118,7 @@ void draw_scrollbar_v(
 
 void draw_loading_spinner(
     ID2D1DeviceContext5* dc,
+    const RenderContext& rc,
     D2D1_POINT_2F center,
     float angle_deg,
     const ThemePalette& p

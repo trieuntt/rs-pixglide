@@ -60,11 +60,28 @@ struct NoticeState {
     D2D1_RECT_F btn_yes{};
     int hovered_btn = -1; // 0=ok/yes, 1=no
     int focused_btn = -1;
+    bool tracking_leave = false;
+    LPCWSTR cursor = IDC_ARROW;
     bool accepted = false;
     bool done = false;
 
+    void recover_target() {
+        if (!hwnd || !::IsWindow(hwnd)) return;
+        icons.clear();
+        rt.reset();
+        if (rc->recover_device_lost(rt.device_generation)) {
+            RECT cr{};
+            ::GetClientRect(hwnd, &cr);
+            rc->create_window_target(hwnd, cr.right, cr.bottom, static_cast<float>(::GetDpiForWindow(hwnd)), rt);
+            ::InvalidateRect(hwnd, nullptr, FALSE);
+        }
+    }
+
     void paint() {
-        if (!rt.valid()) return;
+        if (!rt.valid()) {
+            recover_target();
+            return;
+        }
         const auto& p = theme_mgr->palette();
         const float w = static_cast<float>(rt.pixel_width) * 96.0f / rt.dpi;
         const float h = static_cast<float>(rt.pixel_height) * 96.0f / rt.dpi;
@@ -72,7 +89,6 @@ struct NoticeState {
         rt.dc->BeginDraw();
         rt.dc->Clear(p.surface_panel);
 
-        // Icon 24x24 inside 28x28 slot at (18, 16)
         const D2D1_COLOR_F ic_col = is_error ? p.danger_icon : p.accent;
         icons.draw_icon(rt.dc.Get(), icon, D2D1::RectF(20.0f, 18.0f, 44.0f, 42.0f), ic_col);
 
@@ -90,14 +106,14 @@ struct NoticeState {
 
         auto t_lay = rc->create_text_layout(title, t_fmt.Get(), text_w, 200.0f);
         float ty = 16.0f;
-        if (t_lay) {
+        if (t_lay && pri_b) {
             rt.dc->DrawTextLayout(D2D1::Point2F(text_x, ty), t_lay.Get(), pri_b.Get());
             DWRITE_TEXT_METRICS tm{};
             t_lay->GetMetrics(&tm);
             ty += tm.height + 6.0f;
         }
         auto m_lay = rc->create_text_layout(message, m_fmt.Get(), text_w, 400.0f);
-        if (m_lay) {
+        if (m_lay && sec_b) {
             rt.dc->DrawTextLayout(D2D1::Point2F(text_x, ty), m_lay.Get(), sec_b.Get());
         }
 
@@ -115,14 +131,14 @@ struct NoticeState {
                                 {.hovered = (hovered_btn == 0), .focused = (focused_btn == 0)}, p);
         }
 
-        if (rt.dc->EndDraw() == D2DERR_RECREATE_TARGET) {
-            icons.clear();
-            rc->recreate_device();
-            RECT cr{};
-            ::GetClientRect(hwnd, &cr);
-            rc->create_window_target(hwnd, cr.right, cr.bottom, static_cast<float>(::GetDpiForWindow(hwnd)), rt);
+        HRESULT hr = rt.dc->EndDraw();
+        if (hr == D2DERR_RECREATE_TARGET) {
+            recover_target();
         } else {
-            rc->present(rt, false);
+            hr = rc->present(rt, false);
+            if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
+                recover_target();
+            }
         }
     }
 };
@@ -131,8 +147,14 @@ LRESULT CALLBACK notice_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     auto* st = reinterpret_cast<NoticeState*>(::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     if (!st) return ::DefWindowProcW(hwnd, msg, wp, lp);
 
-    const float scale = st->rt.dpi / 96.0f;
+    const float scale = (st->rt.dpi > 0.0f ? st->rt.dpi : 96.0f) / 96.0f;
     switch (msg) {
+        case WM_SETCURSOR:
+            if (LOWORD(lp) == HTCLIENT) {
+                ::SetCursor(::LoadCursorW(nullptr, st->cursor));
+                return TRUE;
+            }
+            break;
         case WM_PAINT: {
             PAINTSTRUCT ps{};
             ::BeginPaint(hwnd, &ps);
@@ -145,12 +167,35 @@ LRESULT CALLBACK notice_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_SIZE: {
             UINT w = LOWORD(lp), h = HIWORD(lp);
             if (w > 0 && h > 0) {
-                st->rc->resize_window_target(st->rt, w, h, static_cast<float>(::GetDpiForWindow(hwnd)));
-                st->paint();
+                if (!st->rc->resize_window_target(st->rt, w, h, static_cast<float>(::GetDpiForWindow(hwnd)))) {
+                    st->recover_target();
+                } else {
+                    ::InvalidateRect(hwnd, nullptr, FALSE);
+                }
+            }
+            return 0;
+        }
+        case WM_DPICHANGED: {
+            const float new_dpi = static_cast<float>(HIWORD(wp));
+            auto* sug = reinterpret_cast<RECT*>(lp);
+            ::SetWindowPos(hwnd, nullptr, sug->left, sug->top, sug->right - sug->left, sug->bottom - sug->top,
+                           SWP_NOZORDER | SWP_NOACTIVATE);
+            RECT cr{};
+            ::GetClientRect(hwnd, &cr);
+            st->icons.clear();
+            if (!st->rc->resize_window_target(st->rt, cr.right, cr.bottom, new_dpi)) {
+                st->recover_target();
+            } else {
+                ::InvalidateRect(hwnd, nullptr, FALSE);
             }
             return 0;
         }
         case WM_MOUSEMOVE: {
+            if (!st->tracking_leave) {
+                TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
+                ::TrackMouseEvent(&tme);
+                st->tracking_leave = true;
+            }
             float x = static_cast<float>(GET_X_LPARAM(lp)) / scale;
             float y = static_cast<float>(GET_Y_LPARAM(lp)) / scale;
             int nh = -1;
@@ -162,11 +207,19 @@ LRESULT CALLBACK notice_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             if (nh != st->hovered_btn) {
                 st->hovered_btn = nh;
-                st->paint();
+                ::InvalidateRect(hwnd, nullptr, FALSE);
             }
-            ::SetCursor(::LoadCursorW(nullptr, nh >= 0 ? IDC_HAND : IDC_ARROW));
+            st->cursor = (nh >= 0) ? IDC_HAND : IDC_ARROW;
+            ::SetCursor(::LoadCursorW(nullptr, st->cursor));
             return 0;
         }
+        case WM_MOUSELEAVE:
+            st->tracking_leave = false;
+            if (st->hovered_btn != -1) {
+                st->hovered_btn = -1;
+                ::InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
         case WM_LBUTTONUP: {
             float x = static_cast<float>(GET_X_LPARAM(lp)) / scale;
             float y = static_cast<float>(GET_Y_LPARAM(lp)) / scale;
@@ -188,7 +241,7 @@ LRESULT CALLBACK notice_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             if (wp == VK_TAB && st->is_confirm) {
                 st->focused_btn = (st->focused_btn == 1) ? 0 : 1;
-                st->paint();
+                ::InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             }
             break;
@@ -217,6 +270,7 @@ bool run_notice_modal(
         wc.cbSize = sizeof(wc);
         wc.lpfnWndProc = &notice_wnd_proc;
         wc.hInstance = ::GetModuleHandleW(nullptr);
+        wc.hCursor = ::LoadCursorW(nullptr, IDC_ARROW);
         wc.lpszClassName = kNoticeDlgClass;
         wc.hIcon = ::LoadIconW(wc.hInstance, MAKEINTRESOURCEW(101));
         ::RegisterClassExW(&wc);
@@ -253,7 +307,7 @@ bool run_notice_modal(
     if (auto ml = rc.create_text_layout(st.message, m_fmt.Get(), text_w, 400.0f)) {
         DWRITE_TEXT_METRICS tm{};
         ml->GetMetrics(&tm);
-        msg_h = tm.height + 4.0f; // +4px HiDPI cushion
+        msg_h = tm.height + 4.0f;
         need_w = std::max(need_w, tm.width + 78.0f);
     }
 
@@ -272,29 +326,37 @@ bool run_notice_modal(
 
     ::SetWindowLongPtrW(st.hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&st));
     theme_mgr.apply_window_titlebar(st.hwnd);
+    theme_mgr.add_listener(&st, [&](const ThemePalette&) {
+        if (st.hwnd) ::InvalidateRect(st.hwnd, nullptr, FALSE);
+    });
     center_over_owner(st.hwnd, owner, wr.right - wr.left, wr.bottom - wr.top);
 
     RECT cr{};
     ::GetClientRect(st.hwnd, &cr);
     rc.create_window_target(st.hwnd, cr.right, cr.bottom, dpi, st.rt);
 
-    if (owner) ::EnableWindow(owner, FALSE);
+    if (owner && ::IsWindow(owner)) ::EnableWindow(owner, FALSE);
+    st.paint(); // Present first frame before ShowWindow to avoid white/black flash
     ::ShowWindow(st.hwnd, SW_SHOW);
-    st.paint();
 
     MSG msg{};
-    while (!st.done && ::GetMessageW(&msg, nullptr, 0, 0) > 0) {
+    BOOL gm = 0;
+    while (!st.done && (gm = ::GetMessageW(&msg, nullptr, 0, 0)) > 0) {
         ::TranslateMessage(&msg);
         ::DispatchMessageW(&msg);
     }
-
-    if (owner) {
-        ::EnableWindow(owner, TRUE);
-        ::SetActiveWindow(owner);
+    if (gm == 0) {
+        ::PostQuitMessage(static_cast<int>(msg.wParam));
     }
+
+    theme_mgr.remove_listener(&st);
     theme_mgr.untrack_window(st.hwnd);
-    st.rt.reset();
+    if (owner && ::IsWindow(owner)) ::EnableWindow(owner, TRUE);
+    ::SetWindowLongPtrW(st.hwnd, GWLP_USERDATA, 0);
     ::DestroyWindow(st.hwnd);
+    st.icons.clear();
+    st.rt.reset();
+    if (owner && ::IsWindow(owner)) ::SetActiveWindow(owner);
     return st.accepted;
 }
 
@@ -319,12 +381,15 @@ struct SettingsState {
     float gen_scroll_y = 0.0f;
     float gen_content_h = 0.0f;
     D2D1_RECT_F gen_view_rect{};
+    D2D1_RECT_F gen_thumb_rect{};
     D2D1_RECT_F theme_combo_rect{};
     D2D1_RECT_F wheel_combo_rect{};
     D2D1_RECT_F loop_cb_rect{};
     D2D1_RECT_F confirm_cb_rect{};
     D2D1_RECT_F remember_cb_rect{};
-    int hover_gen = -1; // 0=theme, 1=wheel, 2=loop, 3=confirm, 4=remember
+    int hover_gen = -1;
+    bool dragging_gen_thumb = false;
+    float gen_thumb_offset = 0.0f;
 
     // Tab 1 (Integration) state & rects
     std::set<std::wstring> assoc_checked;
@@ -342,10 +407,27 @@ struct SettingsState {
     bool dragging_int_thumb = false;
     float int_thumb_offset = 0.0f;
 
+    bool tracking_leave = false;
+    LPCWSTR cursor = IDC_ARROW;
     bool done = false;
 
+    void recover_target() {
+        if (!hwnd || !::IsWindow(hwnd)) return;
+        icons.clear();
+        rt.reset();
+        if (rc->recover_device_lost(rt.device_generation)) {
+            RECT cr{};
+            ::GetClientRect(hwnd, &cr);
+            rc->create_window_target(hwnd, cr.right, cr.bottom, static_cast<float>(::GetDpiForWindow(hwnd)), rt);
+            ::InvalidateRect(hwnd, nullptr, FALSE);
+        }
+    }
+
     void paint() {
-        if (!rt.valid()) return;
+        if (!rt.valid()) {
+            recover_target();
+            return;
+        }
         const auto& p = theme_mgr->palette();
         const float w = static_cast<float>(rt.pixel_width) * 96.0f / rt.dpi;
         const float h = static_cast<float>(rt.pixel_height) * 96.0f / rt.dpi;
@@ -353,7 +435,6 @@ struct SettingsState {
         rt.dc->BeginDraw();
         rt.dc->Clear(p.surface_panel);
 
-        // Tabs bar at top
         const D2D1_RECT_F tab_bar{18.0f, 12.0f, w - 18.0f, 44.0f};
         fluent::draw_tab_bar(rt.dc.Get(), *rc, tab_bar, {L"General", L"Integration"}, active_tab, hover_tab, -1, p, &tab_rects);
 
@@ -364,14 +445,14 @@ struct SettingsState {
             paint_integration(pane, p);
         }
 
-        if (rt.dc->EndDraw() == D2DERR_RECREATE_TARGET) {
-            icons.clear();
-            rc->recreate_device();
-            RECT cr{};
-            ::GetClientRect(hwnd, &cr);
-            rc->create_window_target(hwnd, cr.right, cr.bottom, static_cast<float>(::GetDpiForWindow(hwnd)), rt);
+        HRESULT hr = rt.dc->EndDraw();
+        if (hr == D2DERR_RECREATE_TARGET) {
+            recover_target();
         } else {
-            rc->present(rt, false);
+            hr = rc->present(rt, false);
+            if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
+                recover_target();
+            }
         }
     }
 
@@ -460,7 +541,7 @@ struct SettingsState {
                      settings->remember_window_state(), 4, remember_cb_rect);
 
         gen_content_h = (y - start_y) + 8.0f;
-        fluent::draw_scrollbar_v(rt.dc.Get(), pane, gen_content_h, pane.bottom - pane.top, gen_scroll_y, false, p);
+        fluent::draw_scrollbar_v(rt.dc.Get(), pane, gen_content_h, pane.bottom - pane.top, gen_scroll_y, dragging_gen_thumb, p, &gen_thumb_rect);
         rt.dc->PopAxisAlignedClip();
     }
 
@@ -490,7 +571,6 @@ struct SettingsState {
         D2D1_RECT_F table{pane.left, table_top, pane.right, std::max(table_top + 100.0f, table_bottom)};
         fluent::draw_card(rt.dc.Get(), table, p, 8.0f);
 
-        // Sticky Header (36px)
         const float hdr_h = 36.0f;
         D2D1_RECT_F hdr{table.left + 1.0f, table.top + 1.0f, table.right - 1.0f, table.top + hdr_h};
         fluent::fill_rounded(rt.dc.Get(), hdr, 7.0f, p.surface_toolbar);
@@ -510,7 +590,6 @@ struct SettingsState {
         rt.dc->DrawTextW(L"Association", 11, hdr_c.Get(), D2D1::RectF(c2_x, hdr.top, c3_x, hdr.bottom), pri_b.Get());
         rt.dc->DrawTextW(L"Open with", 9, hdr_c.Get(), D2D1::RectF(c3_x, hdr.top, c3_x + col2_w, hdr.bottom), pri_b.Get());
 
-        // Scrollable 14 rows
         int_body_rect = {table.left + 1.0f, hdr.bottom + 1.0f, table.right - 1.0f, table.bottom - 5.0f};
         const float row_h = 34.0f;
         int_content_h = static_cast<float>(kSupportedExtensions.size()) * row_h + 4.0f;
@@ -532,7 +611,7 @@ struct SettingsState {
 
             std::wstring ext(kSupportedExtensions[i]);
             std::wstring upper = ext;
-            for (wchar_t& ch : upper) ch = static_cast<wchar_t>(std::towupper(ch));
+            for (wchar_t& ch : upper) if (ch >= L'a' && ch <= L'z') ch = static_cast<wchar_t>(ch - L'a' + L'A');
             rt.dc->DrawTextW(upper.c_str(), static_cast<UINT32>(upper.size()), ext_fmt.Get(),
                              D2D1::RectF(c1_x, ry, c2_x, ry + row_h), pri_b.Get());
 
@@ -548,7 +627,6 @@ struct SettingsState {
             int_content_h, vp_h, int_scroll_y, dragging_int_thumb, p, &int_thumb_rect);
         rt.dc->PopAxisAlignedClip();
 
-        // Bottom action buttons
         const float by = pane.bottom - action_h;
         btn_default_apps = {pane.left, by, pane.left + 112.0f, by + action_h};
         btn_apply = {pane.right - 84.0f, by, pane.right, by + action_h};
@@ -576,7 +654,7 @@ struct SettingsState {
         if (sel == 0) { settings->set_theme_mode("system"); theme_mgr->set_mode("system"); }
         else if (sel == 1) { settings->set_theme_mode("dark"); theme_mgr->set_mode("dark"); }
         else if (sel == 2) { settings->set_theme_mode("light"); theme_mgr->set_mode("light"); }
-        paint();
+        ::InvalidateRect(hwnd, nullptr, FALSE);
     }
 
     void open_wheel_dropdown() {
@@ -592,7 +670,7 @@ struct SettingsState {
         int sel = show_fluent_popup_menu(hwnd, *rc, theme_mgr->palette(), items, anchor, false, 160);
         if (sel == 0) settings->set_wheel_action("zoom");
         else if (sel == 1) settings->set_wheel_action("navigate");
-        paint();
+        ::InvalidateRect(hwnd, nullptr, FALSE);
     }
 
     void apply_integration() {
@@ -611,7 +689,7 @@ struct SettingsState {
                 for (size_t i = 0; i < overridden.size(); ++i) {
                     if (i > 0) list += L", ";
                     std::wstring u = overridden[i];
-                    for (wchar_t& c : u) c = static_cast<wchar_t>(std::towupper(c));
+                    for (wchar_t& c : u) if (c >= L'a' && c <= L'z') c = static_cast<wchar_t>(c - L'a' + L'A');
                     list += u;
                 }
                 msg += L"\n\nWindows currently assigns " + list +
@@ -619,7 +697,7 @@ struct SettingsState {
             }
             show_notice_dialog(hwnd, *rc, *theme_mgr, L"Integration Applied", msg);
         }
-        paint();
+        ::InvalidateRect(hwnd, nullptr, FALSE);
     }
 };
 
@@ -627,8 +705,22 @@ LRESULT CALLBACK settings_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     auto* st = reinterpret_cast<SettingsState*>(::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     if (!st) return ::DefWindowProcW(hwnd, msg, wp, lp);
 
-    const float scale = st->rt.dpi / 96.0f;
+    const float scale = (st->rt.dpi > 0.0f ? st->rt.dpi : 96.0f) / 96.0f;
     switch (msg) {
+        case WM_SETCURSOR:
+            if (LOWORD(lp) == HTCLIENT) {
+                ::SetCursor(::LoadCursorW(nullptr, st->cursor));
+                return TRUE;
+            }
+            break;
+        case WM_CAPTURECHANGED:
+        case WM_CANCELMODE:
+            if (st->dragging_int_thumb || st->dragging_gen_thumb) {
+                st->dragging_int_thumb = false;
+                st->dragging_gen_thumb = false;
+                ::InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
         case WM_PAINT: {
             PAINTSTRUCT ps{};
             ::BeginPaint(hwnd, &ps);
@@ -639,22 +731,58 @@ LRESULT CALLBACK settings_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_ERASEBKGND:
             return 1;
         case WM_GETMINMAXINFO: {
+            const UINT wdpi = ::GetDpiForWindow(hwnd);
+            const float mscale = static_cast<float>(wdpi > 0 ? wdpi : 96u) / 96.0f;
             auto* mmi = reinterpret_cast<MINMAXINFO*>(lp);
-            mmi->ptMinTrackSize.x = static_cast<LONG>(std::lround(520.0f * scale));
-            mmi->ptMinTrackSize.y = static_cast<LONG>(std::lround(540.0f * scale));
+            mmi->ptMinTrackSize.x = static_cast<LONG>(std::lround(520.0f * mscale));
+            mmi->ptMinTrackSize.y = static_cast<LONG>(std::lround(540.0f * mscale));
             return 0;
         }
         case WM_SIZE: {
             UINT w = LOWORD(lp), h = HIWORD(lp);
             if (w > 0 && h > 0) {
-                st->rc->resize_window_target(st->rt, w, h, static_cast<float>(::GetDpiForWindow(hwnd)));
-                st->paint();
+                if (!st->rc->resize_window_target(st->rt, w, h, static_cast<float>(::GetDpiForWindow(hwnd)))) {
+                    st->recover_target();
+                } else {
+                    ::InvalidateRect(hwnd, nullptr, FALSE);
+                }
+            }
+            return 0;
+        }
+        case WM_DPICHANGED: {
+            const float new_dpi = static_cast<float>(HIWORD(wp));
+            auto* sug = reinterpret_cast<RECT*>(lp);
+            ::SetWindowPos(hwnd, nullptr, sug->left, sug->top, sug->right - sug->left, sug->bottom - sug->top,
+                           SWP_NOZORDER | SWP_NOACTIVATE);
+            RECT cr{};
+            ::GetClientRect(hwnd, &cr);
+            st->icons.clear();
+            if (!st->rc->resize_window_target(st->rt, cr.right, cr.bottom, new_dpi)) {
+                st->recover_target();
+            } else {
+                ::InvalidateRect(hwnd, nullptr, FALSE);
             }
             return 0;
         }
         case WM_MOUSEMOVE: {
+            if (!st->tracking_leave) {
+                TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
+                ::TrackMouseEvent(&tme);
+                st->tracking_leave = true;
+            }
             float x = static_cast<float>(GET_X_LPARAM(lp)) / scale;
             float y = static_cast<float>(GET_Y_LPARAM(lp)) / scale;
+
+            if (st->dragging_gen_thumb) {
+                const float track_h = std::max(1.0f, (st->gen_view_rect.bottom - st->gen_view_rect.top) - 4.0f);
+                const float thumb_h = std::max(1.0f, st->gen_thumb_rect.bottom - st->gen_thumb_rect.top);
+                const float vp_h = std::max(1.0f, st->gen_view_rect.bottom - st->gen_view_rect.top);
+                const float max_s = std::max(0.0f, st->gen_content_h - vp_h);
+                float frac = std::clamp((y - st->gen_view_rect.top - 2.0f - st->gen_thumb_offset) / std::max(1.0f, track_h - thumb_h), 0.0f, 1.0f);
+                st->gen_scroll_y = frac * max_s;
+                ::InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
 
             if (st->dragging_int_thumb) {
                 const float track_h = std::max(1.0f, (st->int_body_rect.bottom - st->int_body_rect.top) - 4.0f);
@@ -663,7 +791,7 @@ LRESULT CALLBACK settings_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 const float max_s = std::max(0.0f, st->int_content_h - vp_h);
                 float frac = std::clamp((y - st->int_body_rect.top - 2.0f - st->int_thumb_offset) / std::max(1.0f, track_h - thumb_h), 0.0f, 1.0f);
                 st->int_scroll_y = frac * max_s;
-                st->paint();
+                ::InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             }
 
@@ -677,11 +805,13 @@ LRESULT CALLBACK settings_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             bool pointer = (nt >= 0);
             if (st->active_tab == 0) {
                 int ng = -1;
-                if (rect_contains(st->theme_combo_rect, x, y)) ng = 0;
-                else if (rect_contains(st->wheel_combo_rect, x, y)) ng = 1;
-                else if (rect_contains(st->loop_cb_rect, x, y)) ng = 2;
-                else if (rect_contains(st->confirm_cb_rect, x, y)) ng = 3;
-                else if (rect_contains(st->remember_cb_rect, x, y)) ng = 4;
+                if (rect_contains(st->gen_view_rect, x, y)) {
+                    if (rect_contains(st->theme_combo_rect, x, y)) ng = 0;
+                    else if (rect_contains(st->wheel_combo_rect, x, y)) ng = 1;
+                    else if (rect_contains(st->loop_cb_rect, x, y)) ng = 2;
+                    else if (rect_contains(st->confirm_cb_rect, x, y)) ng = 3;
+                    else if (rect_contains(st->remember_cb_rect, x, y)) ng = 4;
+                }
                 if (ng != st->hover_gen) { st->hover_gen = ng; dirty = true; }
                 if (ng >= 0) pointer = true;
             } else {
@@ -700,13 +830,30 @@ LRESULT CALLBACK settings_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 if (nr >= 0 || nb >= 0) pointer = true;
             }
 
-            if (dirty) st->paint();
-            ::SetCursor(::LoadCursorW(nullptr, pointer ? IDC_HAND : IDC_ARROW));
+            if (dirty) ::InvalidateRect(hwnd, nullptr, FALSE);
+            st->cursor = pointer ? IDC_HAND : IDC_ARROW;
+            ::SetCursor(::LoadCursorW(nullptr, st->cursor));
             return 0;
         }
+        case WM_MOUSELEAVE:
+            st->tracking_leave = false;
+            if (st->hover_tab != -1 || st->hover_gen != -1 || st->hover_row != -1 || st->hover_int_btn != -1) {
+                st->hover_tab = -1;
+                st->hover_gen = -1;
+                st->hover_row = -1;
+                st->hover_int_btn = -1;
+                ::InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
         case WM_LBUTTONDOWN: {
             float x = static_cast<float>(GET_X_LPARAM(lp)) / scale;
             float y = static_cast<float>(GET_Y_LPARAM(lp)) / scale;
+            if (st->active_tab == 0 && rect_contains(st->gen_thumb_rect, x, y)) {
+                st->dragging_gen_thumb = true;
+                st->gen_thumb_offset = y - st->gen_thumb_rect.top;
+                ::SetCapture(hwnd);
+                return 0;
+            }
             if (st->active_tab == 1 && rect_contains(st->int_thumb_rect, x, y)) {
                 st->dragging_int_thumb = true;
                 st->int_thumb_offset = y - st->int_thumb_rect.top;
@@ -716,9 +863,11 @@ LRESULT CALLBACK settings_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_LBUTTONUP: {
-            if (st->dragging_int_thumb) {
+            if (st->dragging_gen_thumb || st->dragging_int_thumb) {
+                st->dragging_gen_thumb = false;
                 st->dragging_int_thumb = false;
                 if (::GetCapture() == hwnd) ::ReleaseCapture();
+                ::InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             }
             float x = static_cast<float>(GET_X_LPARAM(lp)) / scale;
@@ -727,17 +876,19 @@ LRESULT CALLBACK settings_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             for (int i = 0; i < static_cast<int>(st->tab_rects.size()); ++i) {
                 if (rect_contains(st->tab_rects[i], x, y)) {
                     st->active_tab = i;
-                    st->paint();
+                    ::InvalidateRect(hwnd, nullptr, FALSE);
                     return 0;
                 }
             }
 
             if (st->active_tab == 0) {
-                if (rect_contains(st->theme_combo_rect, x, y)) { st->open_theme_dropdown(); return 0; }
-                if (rect_contains(st->wheel_combo_rect, x, y)) { st->open_wheel_dropdown(); return 0; }
-                if (rect_contains(st->loop_cb_rect, x, y)) { st->settings->set_loop_navigation(!st->settings->loop_navigation()); st->paint(); return 0; }
-                if (rect_contains(st->confirm_cb_rect, x, y)) { st->settings->set_confirm_delete(!st->settings->confirm_delete()); st->paint(); return 0; }
-                if (rect_contains(st->remember_cb_rect, x, y)) { st->settings->set_remember_window_state(!st->settings->remember_window_state()); st->paint(); return 0; }
+                if (rect_contains(st->gen_view_rect, x, y)) {
+                    if (rect_contains(st->theme_combo_rect, x, y)) { st->open_theme_dropdown(); return 0; }
+                    if (rect_contains(st->wheel_combo_rect, x, y)) { st->open_wheel_dropdown(); return 0; }
+                    if (rect_contains(st->loop_cb_rect, x, y)) { st->settings->set_loop_navigation(!st->settings->loop_navigation()); ::InvalidateRect(hwnd, nullptr, FALSE); return 0; }
+                    if (rect_contains(st->confirm_cb_rect, x, y)) { st->settings->set_confirm_delete(!st->settings->confirm_delete()); ::InvalidateRect(hwnd, nullptr, FALSE); return 0; }
+                    if (rect_contains(st->remember_cb_rect, x, y)) { st->settings->set_remember_window_state(!st->settings->remember_window_state()); ::InvalidateRect(hwnd, nullptr, FALSE); return 0; }
+                }
             } else {
                 if (rect_contains(st->int_body_rect, x, y) && x < st->int_body_rect.right - 10.0f) {
                     int idx = static_cast<int>((y - st->int_body_rect.top + st->int_scroll_y) / 34.0f);
@@ -749,13 +900,13 @@ LRESULT CALLBACK settings_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                         if (x >= c2_x && x < c3_x) {
                             if (st->assoc_checked.contains(ext)) st->assoc_checked.erase(ext);
                             else st->assoc_checked.insert(ext);
-                            st->paint();
+                            ::InvalidateRect(hwnd, nullptr, FALSE);
                             return 0;
                         }
                         if (x >= c3_x) {
                             if (st->ow_checked.contains(ext)) st->ow_checked.erase(ext);
                             else st->ow_checked.insert(ext);
-                            st->paint();
+                            ::InvalidateRect(hwnd, nullptr, FALSE);
                             return 0;
                         }
                     }
@@ -769,13 +920,13 @@ LRESULT CALLBACK settings_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 }
                 if (rect_contains(st->btn_select_all, x, y)) {
                     for (auto e : kSupportedExtensions) { st->assoc_checked.insert(std::wstring(e)); st->ow_checked.insert(std::wstring(e)); }
-                    st->paint();
+                    ::InvalidateRect(hwnd, nullptr, FALSE);
                     return 0;
                 }
                 if (rect_contains(st->btn_deselect_all, x, y)) {
                     st->assoc_checked.clear();
                     st->ow_checked.clear();
-                    st->paint();
+                    ::InvalidateRect(hwnd, nullptr, FALSE);
                     return 0;
                 }
                 if (rect_contains(st->btn_apply, x, y)) {
@@ -794,7 +945,7 @@ LRESULT CALLBACK settings_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 float vp_h = std::max(1.0f, st->int_body_rect.bottom - st->int_body_rect.top);
                 st->int_scroll_y = std::clamp(st->int_scroll_y - (delta / 120.0f) * 36.0f, 0.0f, std::max(0.0f, st->int_content_h - vp_h));
             }
-            st->paint();
+            ::InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }
         case WM_KEYDOWN:
@@ -844,6 +995,7 @@ void show_settings_dialog(
         wc.cbSize = sizeof(wc);
         wc.lpfnWndProc = &settings_wnd_proc;
         wc.hInstance = ::GetModuleHandleW(nullptr);
+        wc.hCursor = ::LoadCursorW(nullptr, IDC_ARROW);
         wc.lpszClassName = kSettingsDlgClass;
         wc.hIcon = ::LoadIconW(wc.hInstance, MAKEINTRESOURCEW(101));
         ::RegisterClassExW(&wc);
@@ -873,31 +1025,37 @@ void show_settings_dialog(
 
     ::SetWindowLongPtrW(st.hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&st));
     theme_mgr.apply_window_titlebar(st.hwnd);
-    theme_mgr.add_listener(&st, [&](const ThemePalette&) { st.paint(); });
+    theme_mgr.add_listener(&st, [&](const ThemePalette&) {
+        if (st.hwnd) ::InvalidateRect(st.hwnd, nullptr, FALSE);
+    });
     center_over_owner(st.hwnd, owner, wr.right - wr.left, wr.bottom - wr.top);
 
     RECT cr{};
     ::GetClientRect(st.hwnd, &cr);
     rc.create_window_target(st.hwnd, cr.right, cr.bottom, dpi, st.rt);
 
-    if (owner) ::EnableWindow(owner, FALSE);
-    ::ShowWindow(st.hwnd, SW_SHOW);
+    if (owner && ::IsWindow(owner)) ::EnableWindow(owner, FALSE);
     st.paint();
+    ::ShowWindow(st.hwnd, SW_SHOW);
 
     MSG msg{};
-    while (!st.done && ::GetMessageW(&msg, nullptr, 0, 0) > 0) {
+    BOOL gm = 0;
+    while (!st.done && (gm = ::GetMessageW(&msg, nullptr, 0, 0)) > 0) {
         ::TranslateMessage(&msg);
         ::DispatchMessageW(&msg);
+    }
+    if (gm == 0) {
+        ::PostQuitMessage(static_cast<int>(msg.wParam));
     }
 
     theme_mgr.remove_listener(&st);
     theme_mgr.untrack_window(st.hwnd);
-    if (owner) {
-        ::EnableWindow(owner, TRUE);
-        ::SetActiveWindow(owner);
-    }
-    st.rt.reset();
+    if (owner && ::IsWindow(owner)) ::EnableWindow(owner, TRUE);
+    ::SetWindowLongPtrW(st.hwnd, GWLP_USERDATA, 0);
     ::DestroyWindow(st.hwnd);
+    st.icons.clear();
+    st.rt.reset();
+    if (owner && ::IsWindow(owner)) ::SetActiveWindow(owner);
 }
 
 } // namespace viewra::ui

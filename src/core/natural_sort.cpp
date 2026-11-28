@@ -40,6 +40,7 @@ std::vector<std::filesystem::path> scan_directory(const std::filesystem::path& d
         return result;
     }
 
+    std::vector<std::wstring> names;
     do {
         if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
             continue;
@@ -50,15 +51,21 @@ std::vector<std::filesystem::path> scan_directory(const std::filesystem::path& d
             continue;
         }
         if (is_supported_extension(name.substr(dot))) {
-            result.push_back(directory / name);
+            names.emplace_back(name);
         }
     } while (::FindNextFileW(hFind, &fd));
 
     ::FindClose(hFind);
 
-    std::sort(result.begin(), result.end(), [](const std::filesystem::path& a, const std::filesystem::path& b) {
-        return ::StrCmpLogicalW(a.filename().c_str(), b.filename().c_str()) < 0;
+    // Zero-allocation comparator sorting raw filename strings before building paths
+    std::sort(names.begin(), names.end(), [](const std::wstring& a, const std::wstring& b) {
+        return ::StrCmpLogicalW(a.c_str(), b.c_str()) < 0;
     });
+
+    result.reserve(names.size());
+    for (const auto& name : names) {
+        result.push_back(directory / name);
+    }
 
     return result;
 }

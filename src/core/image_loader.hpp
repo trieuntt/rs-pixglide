@@ -11,12 +11,15 @@
 namespace viewra {
 
 // Load and decode any of the 14 supported image formats synchronously (magic-byte first, zero disk lock).
+// For animated GIF/WebP, pre-decodes animation frames on the calling (worker) thread up to kAnimFrameCacheMaxBytes.
 LoadedImage load_image_sync(const std::filesystem::path& path);
 
-// Decode all animation frames from in-memory GIF or WebP bytes.
+// Decode animation frames from in-memory GIF or WebP bytes within max_total_bytes.
 std::vector<AnimationFrame> decode_animation_frames(
     std::span<const uint8_t> raw_bytes,
-    std::wstring_view ext_hint
+    std::wstring_view ext_hint,
+    size_t max_total_bytes = kAnimFrameCacheMaxBytes,
+    bool* out_complete = nullptr
 );
 
 // Return (true, "") if path can be safely overwritten in place after pixel edits.

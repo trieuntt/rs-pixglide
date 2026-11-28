@@ -73,6 +73,7 @@ if errorlevel 1 (
 )
 type "%VIEWRA_SELF_TEST_OUT%"
 echo.
+if exist "%VIEWRA_SELF_TEST_OUT%" del /Q "%VIEWRA_SELF_TEST_OUT%"
 
 echo [4/4] Compiling Inno Setup 7 installer...
 set "ISCC=C:\Program Files\Inno Setup 7\ISCC.exe"

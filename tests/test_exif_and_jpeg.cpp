@@ -153,3 +153,57 @@ TEST(ExifAndJpeg, NaturalSortMatchesWindowsExplorer) {
 
     fs::remove_all(tmp, ec);
 }
+
+TEST(ExifAndJpeg, InsertsApp1AfterJfifApp0AndHandlesCase2AndNormalize) {
+    // JPEG with JFIF APP0 right after SOI: new APP1 must be inserted AFTER APP0 (JFIF 1.02)
+    std::vector<uint8_t> jfif = {
+        0xFF, 0xD8,
+        0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00, 0x01, 0x02, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00,
+        0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0xAA, 0xBB, 0xFF, 0xD9
+    };
+    std::vector<uint8_t> out;
+    std::string err;
+    ASSERT_TRUE(viewra::patch_jpeg_exif_orientation(jfif, 1, out, err)) << err;
+    // Byte 2..3 must still be APP0 (FF E0), followed at offset 20 by APP1 (FF E1)
+    EXPECT_EQ(out[2], 0xFF);
+    EXPECT_EQ(out[3], 0xE0);
+    EXPECT_EQ(out[20], 0xFF);
+    EXPECT_EQ(out[21], 0xE1);
+    EXPECT_EQ(viewra::extract_jpeg_exif(out).orientation, 6);
+
+    // Big-Endian TIFF normalization resets Orientation tag to 1
+    auto be_tiff = make_tiff_exif_sample(false);
+    EXPECT_EQ(viewra::parse_exif_tiff(be_tiff).orientation, 6);
+    auto norm = viewra::normalize_exif_orientation_to_1(be_tiff);
+    EXPECT_EQ(viewra::parse_exif_tiff(norm).orientation, 1);
+
+    // Case 2: APP1 Exif exists WITHOUT Orientation tag + odd TIFF size -> appends word-aligned IFD0
+    std::vector<uint8_t> odd_tiff(31, 0); // odd size 31
+    odd_tiff[0] = 'I'; odd_tiff[1] = 'I';
+    odd_tiff[2] = 42; odd_tiff[3] = 0;
+    odd_tiff[4] = 8; // IFD0 at 8
+    odd_tiff[8] = 1; // 1 entry: Make="Hi\0" inline (count 3 <= 4)
+    odd_tiff[10] = 0x0F; odd_tiff[11] = 0x01; // tag 0x010F
+    odd_tiff[12] = 2; // ASCII
+    odd_tiff[14] = 3; // count 3
+    odd_tiff[18] = 'H'; odd_tiff[19] = 'i'; odd_tiff[20] = 0;
+
+    std::vector<uint8_t> jpeg_case2 = {0xFF, 0xD8, 0xFF, 0xE1};
+    const uint16_t seg_len = static_cast<uint16_t>(2 + 6 + odd_tiff.size());
+    jpeg_case2.push_back(static_cast<uint8_t>((seg_len >> 8) & 0xFF));
+    jpeg_case2.push_back(static_cast<uint8_t>(seg_len & 0xFF));
+    const char hdr[6] = {'E', 'x', 'i', 'f', 0, 0};
+    jpeg_case2.insert(jpeg_case2.end(), hdr, hdr + 6);
+    jpeg_case2.insert(jpeg_case2.end(), odd_tiff.begin(), odd_tiff.end());
+    jpeg_case2.insert(jpeg_case2.end(), {0xFF, 0xDA, 0x00, 0x04, 0x01, 0x02, 0xFF, 0xD9});
+
+    std::vector<uint8_t> patched2;
+    ASSERT_TRUE(viewra::patch_jpeg_exif_orientation(jpeg_case2, 3, patched2, err)) << err;
+    auto ex2 = viewra::extract_jpeg_exif(patched2);
+    EXPECT_EQ(ex2.orientation, 8);
+    bool found_cam = false;
+    for (const auto& e : ex2.summary) {
+        if (e.key == "Camera" && e.value == "Hi") found_cam = true;
+    }
+    EXPECT_TRUE(found_cam);
+}

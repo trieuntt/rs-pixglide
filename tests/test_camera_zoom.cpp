@@ -68,3 +68,16 @@ TEST(CameraZoom, WheelNavAccumulatorDetentAndReset) {
     EXPECT_EQ(acc.add_delta(-60, 1600), 0);
     EXPECT_EQ(acc.add_delta(-60, 1700), 1); // scroll down -> next
 }
+
+TEST(CameraZoom, RotateNonFitEnforcesFitScaleFloor) {
+    viewra::Camera cam;
+    cam.set_viewport(1200.0, 800.0);
+    cam.set_image_size(800, 4000, true); // fit = 800/4000 = 0.20
+    cam.set_zoom_factor(0.25);           // non-fit zoom > 0.20
+    ASSERT_FALSE(cam.is_fit_mode());
+
+    // Rotate 90 deg -> 4000 x 800 where new fit_scale = 1200/4000 = 0.30 > 0.25
+    cam.on_image_rotated_90(4000, 800);
+    EXPECT_TRUE(cam.is_fit_mode());
+    EXPECT_GE(cam.zoom_factor(), cam.compute_fit_scale() - 1e-6);
+}

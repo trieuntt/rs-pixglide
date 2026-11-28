@@ -313,51 +313,39 @@ void draw_scrollbar_v(
 
 void draw_loading_spinner(
     ID2D1DeviceContext5* dc,
+    const RenderContext& rc,
     D2D1_POINT_2F center,
     float angle_deg,
     const ThemePalette& p
 ) {
-    // 44x44 badge matching LoadingSpinner in 02-layout-and-windows.md
+    // 44x44 badge matching LoadingSpinner in 02-layout-and-windows.md (uses cached geometry + stroke style)
+    auto brush = make_brush(dc, p.surface_toolbar);
+    if (!brush) return;
+
     D2D1_COLOR_F bg = p.surface_toolbar;
     bg.a = 235.0f / 255.0f;
-    auto bg_b = make_brush(dc, bg);
-    auto bdr_b = make_brush(dc, p.border_subtle);
-    if (bg_b && bdr_b) {
-        D2D1_ELLIPSE badge = D2D1::Ellipse(center, 21.0f, 21.0f);
-        dc->FillEllipse(badge, bg_b.Get());
-        dc->DrawEllipse(badge, bdr_b.Get(), 1.0f);
-    }
+    brush->SetColor(bg);
+    D2D1_ELLIPSE badge = D2D1::Ellipse(center, 21.0f, 21.0f);
+    dc->FillEllipse(badge, brush.Get());
+
+    brush->SetColor(p.border_subtle);
+    dc->DrawEllipse(badge, brush.Get(), 1.0f);
 
     D2D1_COLOR_F track_col = p.border_strong;
     track_col.a = 115.0f / 255.0f;
-    auto track_b = make_brush(dc, track_col);
-    if (track_b) {
-        dc->DrawEllipse(D2D1::Ellipse(center, 12.0f, 12.0f), track_b.Get(), 2.6f);
-    }
+    brush->SetColor(track_col);
+    dc->DrawEllipse(D2D1::Ellipse(center, 12.0f, 12.0f), brush.Get(), 2.6f);
 
-    // 105-degree rotating accent arc with rounded caps
-    ComPtr<ID2D1Factory> factory;
-    dc->GetFactory(&factory);
-    ComPtr<ID2D1PathGeometry> geom;
-    ComPtr<ID2D1GeometrySink> sink;
-    if (factory && SUCCEEDED(factory->CreatePathGeometry(&geom)) && SUCCEEDED(geom->Open(&sink))) {
-        const float r = 12.0f;
-        const float a0 = angle_deg * (std::numbers::pi_v<float> / 180.0f);
-        const float a1 = (angle_deg + 105.0f) * (std::numbers::pi_v<float> / 180.0f);
-        D2D1_POINT_2F p0{center.x + r * std::cos(a0), center.y + r * std::sin(a0)};
-        D2D1_POINT_2F p1{center.x + r * std::cos(a1), center.y + r * std::sin(a1)};
-        sink->BeginFigure(p0, D2D1_FIGURE_BEGIN_HOLLOW);
-        sink->AddArc(D2D1::ArcSegment(p1, D2D1::SizeF(r, r), 0.0f, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
-        sink->EndFigure(D2D1_FIGURE_END_OPEN);
-        sink->Close();
-
-        ComPtr<ID2D1StrokeStyle> style;
-        D2D1_STROKE_STYLE_PROPERTIES sp = D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND);
-        factory->CreateStrokeStyle(sp, nullptr, 0, &style);
-        auto arc_b = make_brush(dc, p.accent);
-        if (arc_b) {
-            dc->DrawGeometry(geom.Get(), arc_b.Get(), 2.6f, style.Get());
-        }
+    if (auto* arc = rc.spinner_arc_geometry()) {
+        D2D1_MATRIX_3X2_F prev{};
+        dc->GetTransform(&prev);
+        dc->SetTransform(
+            D2D1::Matrix3x2F::Rotation(angle_deg) *
+            D2D1::Matrix3x2F::Translation(center.x, center.y) *
+            prev);
+        brush->SetColor(p.accent);
+        dc->DrawGeometry(arc, brush.Get(), 2.6f, rc.round_stroke_style());
+        dc->SetTransform(prev);
     }
 }
 

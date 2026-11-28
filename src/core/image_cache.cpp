@@ -2,6 +2,9 @@
 #include "core/image_loader.hpp"
 #include "core/image_ops.hpp"
 
+#include <windows.h>
+#include <objbase.h>
+
 #include <algorithm>
 
 namespace viewra {
@@ -15,16 +18,26 @@ WorkerPool::WorkerPool(int max_threads) {
     workers_.reserve(static_cast<size_t>(count));
     for (int i = 0; i < count; ++i) {
         workers_.emplace_back([this]() {
+            const HRESULT com_hr = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+            const bool com_init = SUCCEEDED(com_hr);
             for (;;) {
                 std::function<void()> task;
                 {
                     std::unique_lock<std::mutex> lock(mutex_);
                     cv_.wait(lock, [this]() { return stopping_ || !queue_.empty(); });
-                    if (stopping_ && queue_.empty()) return;
+                    if (stopping_ && queue_.empty()) break;
                     task = std::move(queue_.front());
-                    queue_.erase(queue_.begin());
+                    queue_.pop_front();
                 }
-                if (task) task();
+                if (task) {
+                    try {
+                        task();
+                    } catch (...) {
+                    }
+                }
+            }
+            if (com_init) {
+                ::CoUninitialize();
             }
         });
     }
@@ -61,12 +74,13 @@ void WorkerPool::shutdown() {
 // ---------------------------------------------------------------------------
 
 ImageCacheManager::ImageCacheManager(WorkerPool* shared_pool, int debounce_ms)
-    : debounce_ms_(std::max(10, debounce_ms)) {
+    : state_(std::make_shared<State>()) {
+    state_->debounce_ms = std::max(10, debounce_ms);
     if (shared_pool) {
-        pool_ = shared_pool;
+        state_->pool = shared_pool;
     } else {
         owned_pool_ = std::make_unique<WorkerPool>(2);
-        pool_ = owned_pool_.get();
+        state_->pool = owned_pool_.get();
     }
 }
 
@@ -75,95 +89,105 @@ ImageCacheManager::~ImageCacheManager() {
 }
 
 void ImageCacheManager::set_callbacks(Callbacks cb) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    callbacks_ = std::move(cb);
+    std::lock_guard<std::mutex> lock(state_->mutex);
+    if (state_->is_shutdown) return;
+    state_->callbacks = std::move(cb);
 }
 
 void ImageCacheManager::start_debounce_thread_locked() {
-    if (debounce_thread_started_ || is_shutdown_) return;
+    if (debounce_thread_started_ || state_->is_shutdown || state_->stopping_debounce) return;
     debounce_thread_started_ = true;
     debounce_thread_ = std::thread([this]() { debounce_loop(); });
 }
 
 void ImageCacheManager::debounce_loop() {
-    std::unique_lock<std::mutex> lock(mutex_);
-    while (!is_shutdown_) {
-        if (rotation_timers_.empty()) {
-            debounce_cv_.wait(lock, [this]() { return is_shutdown_ || !rotation_timers_.empty(); });
+    auto st = state_;
+    std::unique_lock<std::mutex> lock(st->mutex);
+    while (!st->stopping_debounce && !st->is_shutdown) {
+        if (st->rotation_timers.empty()) {
+            st->debounce_cv.wait(lock, [&]() {
+                return st->stopping_debounce || st->is_shutdown || !st->rotation_timers.empty();
+            });
             continue;
         }
-        auto next_tp = rotation_timers_.begin()->second.fire_at;
-        for (const auto& [p, t] : rotation_timers_) {
+        auto next_tp = st->rotation_timers.begin()->second.fire_at;
+        for (const auto& [p, t] : st->rotation_timers) {
             if (t.fire_at < next_tp) next_tp = t.fire_at;
         }
-        debounce_cv_.wait_until(lock, next_tp);
-        if (is_shutdown_) break;
+        st->debounce_cv.wait_until(lock, next_tp);
+        if (st->stopping_debounce || st->is_shutdown) break;
 
         const auto now = std::chrono::steady_clock::now();
         std::vector<std::filesystem::path> due;
-        for (const auto& [p, t] : rotation_timers_) {
+        for (const auto& [p, t] : st->rotation_timers) {
             if (t.fire_at <= now) due.push_back(p);
         }
         for (const auto& p : due) {
-            commit_rotation_locked(p, false, lock);
+            commit_rotation_locked(st, p, false, lock);
         }
     }
 }
 
-void ImageCacheManager::dispatch_load_locked(const std::filesystem::path& path, uint64_t gen) {
-    pool_->submit([this, path, gen]() {
+void ImageCacheManager::dispatch_load_locked(const std::shared_ptr<State>& st, const std::filesystem::path& path, uint64_t gen) {
+    if (!st->pool || st->is_shutdown) return;
+    st->pool->submit([st, path, gen]() {
         {
-            std::lock_guard<std::mutex> lock(mutex_);
-            if (is_shutdown_ || generation_ != gen) return;
+            std::lock_guard<std::mutex> lock(st->mutex);
+            if (st->is_shutdown || st->generation != gen) return;
         }
         LoadedImage res = load_image_sync(path);
-        on_worker_loaded(path, std::move(res), gen);
+        on_worker_loaded(st, path, std::move(res), gen);
     });
 }
 
 void ImageCacheManager::load_image(const std::filesystem::path& path) {
-    std::unique_lock<std::mutex> lock(mutex_);
-    if (is_shutdown_) return;
+    std::unique_lock<std::mutex> lock(state_->mutex);
+    if (state_->is_shutdown) return;
 
     // Immediately flush any pending debounced rotations on previously viewed files
     std::vector<std::filesystem::path> other_pending;
-    for (const auto& [p, steps] : pending_rotations_) {
+    for (const auto& [p, steps] : state_->pending_rotations) {
         if (p != path) other_pending.push_back(p);
     }
     for (const auto& p : other_pending) {
-        commit_rotation_locked(p, false, lock);
+        commit_rotation_locked(state_, p, false, lock);
     }
 
-    ++generation_;
-    const uint64_t gen = generation_;
-    current_path_ = path;
+    ++state_->generation;
+    const uint64_t gen = state_->generation;
+    state_->current_path = path;
 
-    if (active_saves_.find(path) != active_saves_.end()) {
-        deferred_load_path_ = path;
-        deferred_load_generation_ = gen;
+    if (state_->active_saves.find(path) != state_->active_saves.end()) {
+        state_->deferred_load_path = path;
+        state_->deferred_load_generation = gen;
         return;
     }
 
-    deferred_load_path_.clear();
-    dispatch_load_locked(path, gen);
+    state_->deferred_load_path.clear();
+    dispatch_load_locked(state_, path, gen);
 }
 
-void ImageCacheManager::on_worker_loaded(const std::filesystem::path& path, LoadedImage result, uint64_t gen) {
+void ImageCacheManager::on_worker_loaded(
+    const std::shared_ptr<State>& st,
+    const std::filesystem::path& path,
+    LoadedImage result,
+    uint64_t gen
+) {
     std::function<void(const std::filesystem::path&, LoadedImage)> on_ok;
     std::function<void(const std::filesystem::path&, const std::string&)> on_err;
     int pending_steps = 0;
 
     {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (is_shutdown_ || gen != generation_ || path != current_path_) {
+        std::lock_guard<std::mutex> lock(st->mutex);
+        if (st->is_shutdown || gen != st->generation || path != st->current_path) {
             return;
         }
-        auto it = pending_rotations_.find(path);
-        if (it != pending_rotations_.end()) {
+        auto it = st->pending_rotations.find(path);
+        if (it != st->pending_rotations.end()) {
             pending_steps = ((it->second % 4) + 4) % 4;
         }
-        on_ok = callbacks_.on_loaded;
-        on_err = callbacks_.on_failed;
+        on_ok = st->callbacks.on_loaded;
+        on_err = st->callbacks.on_failed;
     }
 
     if (pending_steps != 0 && !result.image.empty()) {
@@ -181,42 +205,43 @@ void ImageCacheManager::on_worker_loaded(const std::filesystem::path& path, Load
 }
 
 void ImageCacheManager::request_rotation(const std::filesystem::path& path, int delta_cw) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (is_shutdown_) return;
+    std::lock_guard<std::mutex> lock(state_->mutex);
+    if (state_->is_shutdown) return;
     const int steps = ((delta_cw % 4) + 4) % 4;
     if (steps == 0) return;
 
-    int acc = ((pending_rotations_[path] + steps) % 4 + 4) % 4;
-    pending_rotations_[path] = acc;
-    rotation_timers_[path] = PendingTimer{
-        std::chrono::steady_clock::now() + std::chrono::milliseconds(debounce_ms_)
+    int acc = ((state_->pending_rotations[path] + steps) % 4 + 4) % 4;
+    state_->pending_rotations[path] = acc;
+    state_->rotation_timers[path] = PendingTimer{
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(state_->debounce_ms)
     };
     start_debounce_thread_locked();
-    debounce_cv_.notify_all();
+    state_->debounce_cv.notify_all();
 }
 
 void ImageCacheManager::commit_rotation_locked(
+    const std::shared_ptr<State>& st,
     const std::filesystem::path& path,
     bool synchronous,
     std::unique_lock<std::mutex>& lock
 ) {
-    rotation_timers_.erase(path);
+    st->rotation_timers.erase(path);
 
-    if (!synchronous && active_saves_.find(path) != active_saves_.end()) {
+    if (!synchronous && st->active_saves.find(path) != st->active_saves.end()) {
         return;
     }
 
-    auto pit = pending_rotations_.find(path);
-    if (pit == pending_rotations_.end()) return;
+    auto pit = st->pending_rotations.find(path);
+    if (pit == st->pending_rotations.end()) return;
     const int steps = ((pit->second % 4) + 4) % 4;
-    pending_rotations_.erase(pit);
+    st->pending_rotations.erase(pit);
     if (steps == 0) return;
 
     if (synchronous) {
         ActiveSave wait_target;
         bool has_active = false;
-        auto ait = active_saves_.find(path);
-        if (ait != active_saves_.end()) {
+        auto ait = st->active_saves.find(path);
+        if (ait != st->active_saves.end()) {
             wait_target = ait->second;
             has_active = true;
         }
@@ -226,17 +251,19 @@ void ImageCacheManager::commit_rotation_locked(
             wait_target.done_cv->wait_for(dl, std::chrono::milliseconds(5000), [&]() { return *wait_target.done; });
         }
         auto [ok, msg] = save_rotation_lossless(path, steps);
-        on_worker_rotated(path, 0, ok, msg);
+        on_worker_rotated(st, path, 0, ok, msg);
         lock.lock();
         return;
     }
 
-    const uint64_t save_id = ++save_seq_;
+    if (!st->pool || st->is_shutdown) return;
+
+    const uint64_t save_id = ++st->save_seq;
     ActiveSave save;
     save.id = save_id;
-    active_saves_[path] = save;
+    st->active_saves[path] = save;
 
-    pool_->submit([this, path, steps, save_id, save]() {
+    st->pool->submit([st, path, steps, save_id, save]() {
         bool ok = false;
         std::string msg;
         try {
@@ -247,16 +274,19 @@ void ImageCacheManager::commit_rotation_locked(
             ok = false;
             msg = "Unexpected rotation save error.";
         }
+        // Update shared state and invoke callback BEFORE signalling save.done so shutdown/wait_for_save
+        // sees a fully completed transition.
+        on_worker_rotated(st, path, save_id, ok, msg);
         {
             std::lock_guard<std::mutex> dl(*save.done_mtx);
             *save.done = true;
         }
         save.done_cv->notify_all();
-        on_worker_rotated(path, save_id, ok, msg);
     });
 }
 
 void ImageCacheManager::on_worker_rotated(
+    const std::shared_ptr<State>& st,
     const std::filesystem::path& path,
     uint64_t save_id,
     bool ok,
@@ -264,23 +294,22 @@ void ImageCacheManager::on_worker_rotated(
 ) {
     std::function<void(const std::filesystem::path&, bool, const std::string&)> on_rot;
     {
-        std::unique_lock<std::mutex> lock(mutex_);
+        std::unique_lock<std::mutex> lock(st->mutex);
         if (save_id != 0) {
-            auto it = active_saves_.find(path);
-            if (it != active_saves_.end() && it->second.id == save_id) {
-                active_saves_.erase(it);
+            auto it = st->active_saves.find(path);
+            if (it != st->active_saves.end() && it->second.id == save_id) {
+                st->active_saves.erase(it);
             }
         }
-        if (is_shutdown_) return;
-        on_rot = callbacks_.on_rotated;
+        if (st->is_shutdown) return;
+        on_rot = st->callbacks.on_rotated;
 
-        // If more rotations accumulated while this write was in-flight (and timer already fired), flush next
-        if (pending_rotations_.find(path) != pending_rotations_.end() &&
-            rotation_timers_.find(path) == rotation_timers_.end()) {
-            commit_rotation_locked(path, false, lock);
-        } else if (deferred_load_path_ == path && deferred_load_generation_ == generation_) {
-            deferred_load_path_.clear();
-            dispatch_load_locked(path, generation_);
+        if (st->pending_rotations.find(path) != st->pending_rotations.end() &&
+            st->rotation_timers.find(path) == st->rotation_timers.end()) {
+            commit_rotation_locked(st, path, false, lock);
+        } else if (st->deferred_load_path == path && st->deferred_load_generation == st->generation) {
+            st->deferred_load_path.clear();
+            dispatch_load_locked(st, path, st->generation);
         }
     }
     if (on_rot) on_rot(path, ok, message);
@@ -289,73 +318,83 @@ void ImageCacheManager::on_worker_rotated(
 bool ImageCacheManager::wait_for_save(const std::filesystem::path& path, int timeout_ms) {
     ActiveSave save;
     {
-        std::lock_guard<std::mutex> lock(mutex_);
-        auto it = active_saves_.find(path);
-        if (it == active_saves_.end()) return true;
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        auto it = state_->active_saves.find(path);
+        if (it == state_->active_saves.end()) return true;
         save = it->second;
     }
     std::unique_lock<std::mutex> dl(*save.done_mtx);
     bool finished = save.done_cv->wait_for(
         dl, std::chrono::milliseconds(std::max(0, timeout_ms)), [&]() { return *save.done; });
     if (finished) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        auto it = active_saves_.find(path);
-        if (it != active_saves_.end() && it->second.id == save.id) {
-            active_saves_.erase(it);
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        auto it = state_->active_saves.find(path);
+        if (it != state_->active_saves.end() && it->second.id == save.id) {
+            state_->active_saves.erase(it);
         }
     }
     return finished;
 }
 
 void ImageCacheManager::flush_pending_saves(bool synchronous) {
-    std::unique_lock<std::mutex> lock(mutex_);
-    if (synchronous && !active_saves_.empty()) {
+    std::unique_lock<std::mutex> lock(state_->mutex);
+    if (synchronous && !state_->active_saves.empty()) {
         std::vector<std::filesystem::path> active_paths;
-        for (const auto& [p, _] : active_saves_) active_paths.push_back(p);
+        for (const auto& [p, _] : state_->active_saves) active_paths.push_back(p);
         lock.unlock();
         for (const auto& p : active_paths) wait_for_save(p, 5000);
         lock.lock();
     }
     std::vector<std::filesystem::path> pending_paths;
-    for (const auto& [p, _] : pending_rotations_) pending_paths.push_back(p);
+    for (const auto& [p, _] : state_->pending_rotations) pending_paths.push_back(p);
     for (const auto& p : pending_paths) {
-        commit_rotation_locked(p, synchronous, lock);
+        commit_rotation_locked(state_, p, synchronous, lock);
     }
 }
 
 void ImageCacheManager::cancel_active_load() {
-    std::lock_guard<std::mutex> lock(mutex_);
-    ++generation_;
-    current_path_.clear();
-    deferred_load_path_.clear();
+    std::lock_guard<std::mutex> lock(state_->mutex);
+    ++state_->generation;
+    state_->current_path.clear();
+    state_->deferred_load_path.clear();
 }
 
 void ImageCacheManager::invalidate(const std::filesystem::path& path) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    rotation_timers_.erase(path);
-    pending_rotations_.erase(path);
-    if (deferred_load_path_ == path) {
-        deferred_load_path_.clear();
+    std::lock_guard<std::mutex> lock(state_->mutex);
+    state_->rotation_timers.erase(path);
+    state_->pending_rotations.erase(path);
+    if (state_->deferred_load_path == path) {
+        state_->deferred_load_path.clear();
     }
 }
 
 void ImageCacheManager::shutdown() {
-    flush_pending_saves(true);
+    // 1. Stop debounce thread and clear UI callbacks FIRST so no timer races or post-close UI callbacks occur
     {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (is_shutdown_) return;
-        is_shutdown_ = true;
-        ++generation_;
-        current_path_.clear();
-        deferred_load_path_.clear();
-        rotation_timers_.clear();
-        pending_rotations_.clear();
-        callbacks_ = {};
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        if (state_->is_shutdown) return;
+        state_->stopping_debounce = true;
+        state_->callbacks = {};
+        ++state_->generation;
+        state_->current_path.clear();
+        state_->deferred_load_path.clear();
     }
-    debounce_cv_.notify_all();
+    state_->debounce_cv.notify_all();
     if (debounce_thread_.joinable()) {
         debounce_thread_.join();
     }
+
+    // 2. Synchronously wait for any active async saves and flush remaining pending rotations to disk
+    flush_pending_saves(true);
+
+    // 3. Mark fully shut down (shared_ptr<State> remains valid for any lingering shared_pool worker lambdas)
+    {
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        state_->is_shutdown = true;
+        state_->rotation_timers.clear();
+        state_->pending_rotations.clear();
+    }
+
     if (owned_pool_) {
         owned_pool_->shutdown();
     }

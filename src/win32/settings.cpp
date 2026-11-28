@@ -30,21 +30,25 @@ std::wstring SettingsManager::full_key(std::wstring_view subkey) const {
 }
 
 std::wstring SettingsManager::read_string(std::wstring_view subkey, std::wstring_view name, std::wstring_view def) const {
-    UniqueHKey key;
     std::wstring path = full_key(subkey);
-    if (::RegOpenKeyExW(HKEY_CURRENT_USER, path.c_str(), 0, KEY_READ, key.put()) != ERROR_SUCCESS) {
-        return std::wstring(def);
-    }
-    DWORD type = 0;
+    std::wstring wname(name);
     DWORD bytes = 0;
-    if (::RegQueryValueExW(key.get(), std::wstring(name).c_str(), nullptr, &type, nullptr, &bytes) != ERROR_SUCCESS ||
-        (type != REG_SZ && type != REG_EXPAND_SZ) || bytes < sizeof(wchar_t)) {
+    if (::RegGetValueW(
+            HKEY_CURRENT_USER, path.c_str(), wname.c_str(),
+            RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND,
+            nullptr, nullptr, &bytes) != ERROR_SUCCESS ||
+        bytes < sizeof(wchar_t)) {
         return std::wstring(def);
     }
-    std::wstring buf(bytes / sizeof(wchar_t), L'\0');
-    if (::RegQueryValueExW(key.get(), std::wstring(name).c_str(), nullptr, &type, reinterpret_cast<LPBYTE>(buf.data()), &bytes) != ERROR_SUCCESS) {
+    std::wstring buf((bytes + sizeof(wchar_t) - 1) / sizeof(wchar_t), L'\0');
+    DWORD buf_bytes = static_cast<DWORD>(buf.size() * sizeof(wchar_t));
+    if (::RegGetValueW(
+            HKEY_CURRENT_USER, path.c_str(), wname.c_str(),
+            RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND,
+            nullptr, buf.data(), &buf_bytes) != ERROR_SUCCESS) {
         return std::wstring(def);
     }
+    buf.resize(buf_bytes / sizeof(wchar_t));
     while (!buf.empty() && buf.back() == L'\0') buf.pop_back();
     return buf;
 }
@@ -80,8 +84,10 @@ bool SettingsManager::read_bool(std::wstring_view subkey, std::wstring_view name
             return v != 0;
         }
     } else if ((type == REG_SZ || type == REG_EXPAND_SZ) && bytes >= sizeof(wchar_t)) {
-        std::wstring buf(bytes / sizeof(wchar_t), L'\0');
-        if (::RegQueryValueExW(key.get(), wname.c_str(), nullptr, &type, reinterpret_cast<LPBYTE>(buf.data()), &bytes) == ERROR_SUCCESS) {
+        std::wstring buf((bytes + sizeof(wchar_t) - 1) / sizeof(wchar_t), L'\0');
+        DWORD buf_bytes = static_cast<DWORD>(buf.size() * sizeof(wchar_t));
+        if (::RegQueryValueExW(key.get(), wname.c_str(), nullptr, &type, reinterpret_cast<LPBYTE>(buf.data()), &buf_bytes) == ERROR_SUCCESS) {
+            buf.resize(buf_bytes / sizeof(wchar_t));
             while (!buf.empty() && buf.back() == L'\0') buf.pop_back();
             std::string s = wide_to_utf8(buf);
             for (char& c : s) {
@@ -113,9 +119,11 @@ std::vector<uint8_t> SettingsManager::read_binary(std::wstring_view subkey, std:
         return {};
     }
     std::vector<uint8_t> out(bytes);
-    if (::RegQueryValueExW(key.get(), wname.c_str(), nullptr, &type, out.data(), &bytes) != ERROR_SUCCESS) {
+    DWORD buf_bytes = bytes;
+    if (::RegQueryValueExW(key.get(), wname.c_str(), nullptr, &type, out.data(), &buf_bytes) != ERROR_SUCCESS) {
         return {};
     }
+    out.resize(buf_bytes);
     return out;
 }
 

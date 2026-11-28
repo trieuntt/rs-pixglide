@@ -1,5 +1,6 @@
 #include "win32/shell_ops.hpp"
 #include "win32/win_utils.hpp"
+#include "core/codec_wic.hpp"
 #include "core/image_ops.hpp"
 
 #include <shellapi.h>
@@ -35,32 +36,25 @@ constexpr std::array<SaveFilterDef, 8> kSaveAsFilters = {{
 } // namespace
 
 bool move_to_recycle_bin(const std::filesystem::path& path) {
+    // Strictly use IFileOperation + FOFX_RECYCLEONDELETE so files that cannot enter the
+    // Recycle Bin (USB drives, network shares, over-quota files) fail safely instead of
+    // being silently permanently deleted.
     ComPtr<IFileOperation> op;
-    if (SUCCEEDED(::CoCreateInstance(CLSID_FileOperation, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&op)))) {
-        op->SetOperationFlags(FOF_ALLOWUNDO | FOF_SILENT | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOFX_RECYCLEONDELETE);
-        ComPtr<IShellItem> item;
-        if (SUCCEEDED(::SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(&item)))) {
-            if (SUCCEEDED(op->DeleteItem(item.Get(), nullptr)) &&
-                SUCCEEDED(op->PerformOperations())) {
-                BOOL aborted = FALSE;
-                op->GetAnyOperationsAborted(&aborted);
-                if (!aborted) {
-                    std::error_code ec;
-                    return !std::filesystem::exists(path, ec);
-                }
-            }
-        }
+    if (FAILED(::CoCreateInstance(CLSID_FileOperation, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&op)))) {
+        return false;
     }
-
-    // Fallback: SHFileOperationW
-    std::wstring dbl = path.wstring();
-    dbl.push_back(L'\0');
-    dbl.push_back(L'\0');
-    SHFILEOPSTRUCTW fo{};
-    fo.wFunc = FO_DELETE;
-    fo.pFrom = dbl.c_str();
-    fo.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI;
-    return ::SHFileOperationW(&fo) == 0 && !fo.fAnyOperationsAborted;
+    op->SetOperationFlags(FOF_ALLOWUNDO | FOF_SILENT | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOFX_RECYCLEONDELETE);
+    ComPtr<IShellItem> item;
+    if (FAILED(::SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(&item)))) {
+        return false;
+    }
+    if (FAILED(op->DeleteItem(item.Get(), nullptr))) return false;
+    if (FAILED(op->PerformOperations())) return false;
+    BOOL aborted = FALSE;
+    op->GetAnyOperationsAborted(&aborted);
+    if (aborted) return false;
+    std::error_code ec;
+    return !std::filesystem::exists(path, ec);
 }
 
 bool show_in_explorer(const std::filesystem::path& path) {
@@ -139,7 +133,7 @@ std::optional<std::filesystem::path> save_image_file_dialog(HWND owner, const st
     }
     dlg->SetFileTypes(static_cast<UINT>(kSaveAsFilters.size()), specs);
 
-    UINT selected_idx = 1; // 1-based PNG default
+    UINT selected_idx = 1;
     std::wstring default_ext = L".png";
     std::wstring default_name = L"image.png";
     std::wstring default_dir = get_user_home_dir().wstring();
@@ -196,11 +190,15 @@ bool copy_text_to_clipboard(HWND owner, std::wstring_view text) {
         return false;
     }
     void* dst = ::GlobalLock(hMem);
-    if (dst) {
-        std::memcpy(dst, text.data(), text.size() * sizeof(wchar_t));
-        static_cast<wchar_t*>(dst)[text.size()] = L'\0';
-        ::GlobalUnlock(hMem);
+    if (!dst) {
+        ::GlobalFree(hMem);
+        ::CloseClipboard();
+        return false;
     }
+    std::memcpy(dst, text.data(), text.size() * sizeof(wchar_t));
+    static_cast<wchar_t*>(dst)[text.size()] = L'\0';
+    ::GlobalUnlock(hMem);
+
     bool ok = ::SetClipboardData(CF_UNICODETEXT, hMem) != nullptr;
     if (!ok) ::GlobalFree(hMem);
     ::CloseClipboard();
@@ -213,7 +211,18 @@ bool copy_image_to_clipboard(HWND owner, const ImageBuffer& img) {
     ::EmptyClipboard();
 
     // Flatten onto white for broad CF_DIB compatibility (Paint, Discord, Word, etc.)
-    ImageBuffer flat = img.has_alpha ? flatten_alpha_white(img) : img;
+    ImageBuffer flat_owned;
+    const ImageBuffer* flat_ptr = &img;
+    if (img.has_alpha) {
+        flat_owned = flatten_alpha_white(img);
+        if (flat_owned.empty()) {
+            ::CloseClipboard();
+            return false;
+        }
+        flat_ptr = &flat_owned;
+    }
+    const ImageBuffer& flat = *flat_ptr;
+
     const size_t pixel_bytes = static_cast<size_t>(flat.width) * static_cast<size_t>(flat.height) * 4;
     HGLOBAL hDib = ::GlobalAlloc(GMEM_MOVEABLE, sizeof(BITMAPINFOHEADER) + pixel_bytes);
     if (!hDib) {
@@ -222,24 +231,28 @@ bool copy_image_to_clipboard(HWND owner, const ImageBuffer& img) {
     }
 
     auto* dst = static_cast<uint8_t*>(::GlobalLock(hDib));
-    if (dst) {
-        BITMAPINFOHEADER bih{};
-        bih.biSize = sizeof(BITMAPINFOHEADER);
-        bih.biWidth = flat.width;
-        bih.biHeight = flat.height; // positive = bottom-up DIB
-        bih.biPlanes = 1;
-        bih.biBitCount = 32;
-        bih.biCompression = BI_RGB;
-        bih.biSizeImage = static_cast<DWORD>(pixel_bytes);
-        std::memcpy(dst, &bih, sizeof(bih));
-
-        uint8_t* px_dst = dst + sizeof(bih);
-        for (int y = 0; y < flat.height; ++y) {
-            const uint8_t* srow = flat.pixels.data() + static_cast<size_t>(flat.height - 1 - y) * flat.stride;
-            std::memcpy(px_dst + static_cast<size_t>(y) * flat.stride, srow, static_cast<size_t>(flat.stride));
-        }
-        ::GlobalUnlock(hDib);
+    if (!dst) {
+        ::GlobalFree(hDib);
+        ::CloseClipboard();
+        return false;
     }
+
+    BITMAPINFOHEADER bih{};
+    bih.biSize = sizeof(BITMAPINFOHEADER);
+    bih.biWidth = flat.width;
+    bih.biHeight = flat.height; // positive = bottom-up DIB
+    bih.biPlanes = 1;
+    bih.biBitCount = 32;
+    bih.biCompression = BI_RGB;
+    bih.biSizeImage = static_cast<DWORD>(pixel_bytes);
+    std::memcpy(dst, &bih, sizeof(bih));
+
+    uint8_t* px_dst = dst + sizeof(bih);
+    for (int y = 0; y < flat.height; ++y) {
+        const uint8_t* srow = flat.pixels.data() + static_cast<size_t>(flat.height - 1 - y) * flat.stride;
+        std::memcpy(px_dst + static_cast<size_t>(y) * flat.stride, srow, static_cast<size_t>(flat.stride));
+    }
+    ::GlobalUnlock(hDib);
 
     bool ok = ::SetClipboardData(CF_DIB, hDib) != nullptr;
     if (!ok) ::GlobalFree(hDib);
@@ -274,37 +287,52 @@ ClipboardReadResult read_clipboard_image_or_file(HWND owner) {
         }
     }
 
-    // 2. Fall back to CF_DIB / CF_DIBV5 / CF_BITMAP
+    // 2. Prefer registered "PNG" clipboard format (preserves exact alpha from browsers, Figma, Photoshop)
+    static const UINT cf_png = ::RegisterClipboardFormatW(L"PNG");
+    if (cf_png != 0 && ::IsClipboardFormatAvailable(cf_png)) {
+        HANDLE hPng = ::GetClipboardData(cf_png);
+        if (hPng) {
+            const SIZE_T sz = ::GlobalSize(hPng);
+            const void* ptr = ::GlobalLock(hPng);
+            if (ptr && sz > 8) {
+                auto dec = decode_wic_memory(
+                    std::span<const uint8_t>(static_cast<const uint8_t*>(ptr), sz), L".png");
+                ::GlobalUnlock(hPng);
+                if (dec.error.empty() && !dec.image.empty()) {
+                    res.image = std::move(dec.image);
+                    ::CloseClipboard();
+                    return res;
+                }
+            } else if (ptr) {
+                ::GlobalUnlock(hPng);
+            }
+        }
+    }
+
+    // 3. Fall back to CF_BITMAP (always force opaque alpha = 255 to avoid GDI garbage alpha corruption)
     HANDLE hBmp = ::GetClipboardData(CF_BITMAP);
     if (hBmp) {
         BITMAP bm{};
         if (::GetObjectW(hBmp, sizeof(bm), &bm) && bm.bmWidth > 0 && bm.bmHeight > 0) {
             ImageBuffer img = ImageBuffer::allocate(bm.bmWidth, bm.bmHeight, false);
-            BITMAPINFO bmi{};
-            bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-            bmi.bmiHeader.biWidth = bm.bmWidth;
-            bmi.bmiHeader.biHeight = -bm.bmHeight; // top-down
-            bmi.bmiHeader.biPlanes = 1;
-            bmi.bmiHeader.biBitCount = 32;
-            bmi.bmiHeader.biCompression = BI_RGB;
+            if (!img.empty()) {
+                BITMAPINFO bmi{};
+                bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+                bmi.bmiHeader.biWidth = bm.bmWidth;
+                bmi.bmiHeader.biHeight = -bm.bmHeight; // top-down
+                bmi.bmiHeader.biPlanes = 1;
+                bmi.bmiHeader.biBitCount = 32;
+                bmi.bmiHeader.biCompression = BI_RGB;
 
-            HDC hdc = ::GetDC(nullptr);
-            int lines = ::GetDIBits(hdc, reinterpret_cast<HBITMAP>(hBmp), 0, static_cast<UINT>(bm.bmHeight), img.pixels.data(), &bmi, DIB_RGB_COLORS);
-            ::ReleaseDC(nullptr, hdc);
-            if (lines > 0) {
-                // Ensure opaque alpha when pasted from GDI HBITMAP (often leaves alpha byte = 0)
-                bool any_nonzero_alpha = false;
-                const size_t total = static_cast<size_t>(img.width) * static_cast<size_t>(img.height);
-                for (size_t i = 0; i < total; ++i) {
-                    if (img.pixels[i * 4 + 3] != 0) { any_nonzero_alpha = true; break; }
-                }
-                if (!any_nonzero_alpha) {
+                HDC hdc = ::GetDC(nullptr);
+                int lines = ::GetDIBits(hdc, reinterpret_cast<HBITMAP>(hBmp), 0, static_cast<UINT>(bm.bmHeight), img.pixels.data(), &bmi, DIB_RGB_COLORS);
+                ::ReleaseDC(nullptr, hdc);
+                if (lines > 0) {
+                    const size_t total = static_cast<size_t>(img.width) * static_cast<size_t>(img.height);
                     for (size_t i = 0; i < total; ++i) img.pixels[i * 4 + 3] = 255;
                     img.has_alpha = false;
-                } else {
-                    premultiply_bgra_inplace(img);
+                    res.image = std::move(img);
                 }
-                res.image = std::move(img);
             }
         }
     }

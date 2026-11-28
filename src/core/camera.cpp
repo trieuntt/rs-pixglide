@@ -106,7 +106,13 @@ void Camera::on_image_rotated_90(int new_img_w, int new_img_h) {
         fit_mode_ = true;
         apply_fit_transform();
     } else {
-        center_image();
+        const double fit = compute_fit_scale();
+        if (zoom_ <= fit + 1e-4) {
+            fit_mode_ = true;
+            apply_fit_transform();
+        } else {
+            center_image();
+        }
     }
 }
 

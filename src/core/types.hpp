@@ -4,14 +4,18 @@
 #include <array>
 #include <cstdint>
 #include <cstdio>
-#include <cwctype>
 #include <filesystem>
+#include <new>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace viewra {
+
+inline constexpr int kMaxImageDimension = 32768;
+inline constexpr uint64_t kMaxImageBytes = 1024ULL * 1024ULL * 1024ULL; // 1 GiB hard cap
+inline constexpr size_t kAnimFrameCacheMaxBytes = 32ULL * 1024ULL * 1024ULL; // 32 MiB animation RAM budget
 
 // Contiguous 32-bit BGRA pixel buffer (PBGRA8888: premultiplied alpha when has_alpha == true,
 // or B,G,R,0xFF opaque when has_alpha == false). Ready for zero-copy upload to Direct2D ID2D1Bitmap1.
@@ -30,14 +34,26 @@ struct ImageBuffer {
         return pixels.size();
     }
 
-    static ImageBuffer allocate(int w, int h, bool alpha) {
+    static ImageBuffer allocate(int w, int h, bool alpha) noexcept {
         ImageBuffer buf;
-        if (w <= 0 || h <= 0) return buf;
+        if (w <= 0 || h <= 0 || w > kMaxImageDimension || h > kMaxImageDimension) {
+            return buf;
+        }
+        const uint64_t stride64 = static_cast<uint64_t>(w) * 4ULL;
+        const uint64_t total64 = stride64 * static_cast<uint64_t>(h);
+        if (total64 == 0 || total64 > kMaxImageBytes || stride64 > static_cast<uint64_t>(INT32_MAX)) {
+            return buf;
+        }
+        try {
+            buf.pixels.resize(static_cast<size_t>(total64), 0);
+        } catch (const std::bad_alloc&) {
+            buf.pixels.clear();
+            return buf;
+        }
         buf.width = w;
         buf.height = h;
-        buf.stride = w * 4;
+        buf.stride = static_cast<int>(stride64);
         buf.has_alpha = alpha;
-        buf.pixels.resize(static_cast<size_t>(buf.stride) * static_cast<size_t>(h), 0);
         return buf;
     }
 };
@@ -71,6 +87,8 @@ struct LoadedImage {
     std::optional<ImageMetadata> metadata;
     std::string error;
     std::vector<uint8_t> raw_bytes;
+    std::vector<AnimationFrame> anim_frames;
+    bool anim_frames_complete = false;
 };
 
 inline constexpr std::array<std::wstring_view, 14> kSupportedExtensions = {
@@ -87,7 +105,11 @@ inline std::wstring to_lower_ascii(std::wstring_view s) {
     std::wstring out;
     out.reserve(s.size());
     for (wchar_t ch : s) {
-        out.push_back(static_cast<wchar_t>(std::towlower(ch)));
+        if (ch >= L'A' && ch <= L'Z') {
+            out.push_back(static_cast<wchar_t>(ch - L'A' + L'a'));
+        } else {
+            out.push_back(ch);
+        }
     }
     return out;
 }

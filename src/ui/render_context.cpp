@@ -1,11 +1,31 @@
 #include "ui/render_context.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
+#include <numbers>
 
 using Microsoft::WRL::ComPtr;
 
 namespace viewra::ui {
+namespace {
+
+uint64_t make_format_key(
+    float size_dip,
+    DWRITE_FONT_WEIGHT weight,
+    DWRITE_TEXT_ALIGNMENT text_align,
+    DWRITE_PARAGRAPH_ALIGNMENT para_align,
+    bool ellipsis
+) noexcept {
+    const uint64_t sz = static_cast<uint64_t>(std::max(1, static_cast<int>(std::lround(size_dip * 10.0f))));
+    const uint64_t wt = static_cast<uint64_t>(weight) & 0xFFFFu;
+    const uint64_t ta = static_cast<uint64_t>(text_align) & 0xFFu;
+    const uint64_t pa = static_cast<uint64_t>(para_align) & 0xFFu;
+    const uint64_t el = ellipsis ? 1ULL : 0ULL;
+    return (sz << 33) | (wt << 17) | (ta << 9) | (pa << 1) | el;
+}
+
+} // namespace
 
 bool RenderContext::initialize() {
     if (!d2d_factory_) {
@@ -13,12 +33,12 @@ bool RenderContext::initialize() {
         if (FAILED(::D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory6), &opts, &d2d_factory_))) {
             return false;
         }
+        init_shared_factory_resources();
     }
     if (!dwrite_factory_) {
         if (FAILED(::DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory3), &dwrite_factory_))) {
             return false;
         }
-        // Check if "Segoe UI Variable Text" exists (Win11), else fall back cleanly to "Segoe UI" (Win10)
         ComPtr<IDWriteFontCollection> coll;
         if (SUCCEEDED(dwrite_factory_->GetSystemFontCollection(&coll)) && coll) {
             UINT32 idx = 0;
@@ -31,6 +51,27 @@ bool RenderContext::initialize() {
         }
     }
     return recreate_device();
+}
+
+void RenderContext::init_shared_factory_resources() {
+    if (!d2d_factory_) return;
+    if (!round_stroke_) {
+        D2D1_STROKE_STYLE_PROPERTIES sp = D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND);
+        d2d_factory_->CreateStrokeStyle(sp, nullptr, 0, &round_stroke_);
+    }
+    if (!spinner_arc_) {
+        ComPtr<ID2D1GeometrySink> sink;
+        if (SUCCEEDED(d2d_factory_->CreatePathGeometry(&spinner_arc_)) && SUCCEEDED(spinner_arc_->Open(&sink))) {
+            constexpr float r = 12.0f;
+            const float a1 = 105.0f * (std::numbers::pi_v<float> / 180.0f);
+            D2D1_POINT_2F p0{r, 0.0f};
+            D2D1_POINT_2F p1{r * std::cos(a1), r * std::sin(a1)};
+            sink->BeginFigure(p0, D2D1_FIGURE_BEGIN_HOLLOW);
+            sink->AddArc(D2D1::ArcSegment(p1, D2D1::SizeF(r, r), 0.0f, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
+            sink->EndFigure(D2D1_FIGURE_END_OPEN);
+            sink->Close();
+        }
+    }
 }
 
 bool RenderContext::recreate_device() {
@@ -61,16 +102,55 @@ bool RenderContext::recreate_device() {
 
     if (FAILED(d3d_device_.As(&dxgi_device_))) return false;
     if (FAILED(d2d_factory_->CreateDevice(dxgi_device_.Get(), &d2d_device_))) return false;
+    ++device_generation_;
     return true;
+}
+
+uint64_t RenderContext::add_device_lost_listener(DeviceLostCallbacks cb) {
+    const uint64_t id = next_listener_id_++;
+    listeners_.emplace_back(id, std::move(cb));
+    return id;
+}
+
+void RenderContext::remove_device_lost_listener(uint64_t id) {
+    listeners_.erase(
+        std::remove_if(listeners_.begin(), listeners_.end(), [id](const auto& item) { return item.first == id; }),
+        listeners_.end());
+}
+
+bool RenderContext::recover_device_lost(uint64_t seen_generation) {
+    if (recovering_) return valid();
+    if (seen_generation < device_generation_ && valid()) {
+        // Another window already recreated the shared device; caller only needs to rebuild its own target.
+        return true;
+    }
+
+    recovering_ = true;
+    auto snapshot = listeners_;
+    for (auto& [_, cb] : snapshot) {
+        if (cb.on_release) cb.on_release();
+    }
+
+    const bool ok = recreate_device();
+
+    if (ok) {
+        auto restore_snap = listeners_;
+        for (auto& [_, cb] : restore_snap) {
+            if (cb.on_restore) cb.on_restore();
+        }
+    }
+    recovering_ = false;
+    return ok;
 }
 
 bool RenderContext::bind_backbuffer(WindowRenderTarget& target) {
     ComPtr<IDXGISurface> surface;
     if (FAILED(target.swap_chain->GetBuffer(0, IID_PPV_ARGS(&surface)))) return false;
 
+    // Opaque HWND swap chain uses DXGI_ALPHA_MODE_IGNORE; match with D2D1_ALPHA_MODE_IGNORE
     D2D1_BITMAP_PROPERTIES1 props = D2D1::BitmapProperties1(
         D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE),
         target.dpi,
         target.dpi);
 
@@ -115,7 +195,6 @@ bool RenderContext::create_window_target(
 
     HRESULT hr = factory->CreateSwapChainForHwnd(d3d_device_.Get(), hwnd, &desc, nullptr, nullptr, &out.swap_chain);
     if (FAILED(hr)) {
-        // Fallback for older drivers / remote desktop
         desc.Scaling = DXGI_SCALING_STRETCH;
         desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
         hr = factory->CreateSwapChainForHwnd(d3d_device_.Get(), hwnd, &desc, nullptr, nullptr, &out.swap_chain);
@@ -131,6 +210,7 @@ bool RenderContext::create_window_target(
     out.pixel_width = safe_w;
     out.pixel_height = safe_h;
     out.dpi = std::max(96.0f, dpi);
+    out.device_generation = device_generation_;
     if (!bind_backbuffer(out)) {
         out.reset();
         return false;
@@ -177,8 +257,12 @@ ComPtr<IDWriteTextFormat> RenderContext::create_text_format(
     DWRITE_TEXT_ALIGNMENT text_align,
     DWRITE_PARAGRAPH_ALIGNMENT para_align
 ) const {
+    if (!dwrite_factory_) return {};
+    const uint64_t key = make_format_key(size_dip, weight, text_align, para_align, false);
+    auto it = text_format_cache_.find(key);
+    if (it != text_format_cache_.end()) return it->second;
+
     ComPtr<IDWriteTextFormat> fmt;
-    if (!dwrite_factory_) return fmt;
     if (SUCCEEDED(dwrite_factory_->CreateTextFormat(
             font_family_.c_str(),
             nullptr,
@@ -190,6 +274,41 @@ ComPtr<IDWriteTextFormat> RenderContext::create_text_format(
             &fmt))) {
         fmt->SetTextAlignment(text_align);
         fmt->SetParagraphAlignment(para_align);
+        text_format_cache_[key] = fmt;
+    }
+    return fmt;
+}
+
+ComPtr<IDWriteTextFormat> RenderContext::create_ellipsis_text_format(
+    float size_dip,
+    DWRITE_FONT_WEIGHT weight,
+    DWRITE_TEXT_ALIGNMENT text_align,
+    DWRITE_PARAGRAPH_ALIGNMENT para_align
+) const {
+    if (!dwrite_factory_) return {};
+    const uint64_t key = make_format_key(size_dip, weight, text_align, para_align, true);
+    auto it = text_format_cache_.find(key);
+    if (it != text_format_cache_.end()) return it->second;
+
+    ComPtr<IDWriteTextFormat> fmt;
+    if (SUCCEEDED(dwrite_factory_->CreateTextFormat(
+            font_family_.c_str(),
+            nullptr,
+            weight,
+            DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL,
+            size_dip,
+            L"",
+            &fmt))) {
+        fmt->SetTextAlignment(text_align);
+        fmt->SetParagraphAlignment(para_align);
+        fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        ComPtr<IDWriteInlineObject> ellipsis;
+        if (SUCCEEDED(dwrite_factory_->CreateEllipsisTrimmingSign(fmt.Get(), &ellipsis))) {
+            DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+            fmt->SetTrimming(&trim, ellipsis.Get());
+        }
+        text_format_cache_[key] = fmt;
     }
     return fmt;
 }
@@ -250,11 +369,13 @@ ImageBuffer RenderContext::readback_bitmap(
     if (FAILED(stage->Map(D2D1_MAP_OPTIONS_READ, &mapped))) return {};
 
     ImageBuffer out = ImageBuffer::allocate(static_cast<int>(sz.width), static_cast<int>(sz.height), has_alpha);
-    for (uint32_t y = 0; y < sz.height; ++y) {
-        std::memcpy(
-            out.pixels.data() + static_cast<size_t>(y) * out.stride,
-            mapped.bits + static_cast<size_t>(y) * mapped.pitch,
-            static_cast<size_t>(out.stride));
+    if (!out.empty()) {
+        for (uint32_t y = 0; y < sz.height; ++y) {
+            std::memcpy(
+                out.pixels.data() + static_cast<size_t>(y) * out.stride,
+                mapped.bits + static_cast<size_t>(y) * mapped.pitch,
+                static_cast<size_t>(out.stride));
+        }
     }
     stage->Unmap();
     return out;

@@ -83,7 +83,7 @@ void InfoPanel::rebuild_layout(const RenderContext& rc) {
     float y = 12.0f;
 
     auto val_fmt = rc.create_text_format(13.0f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
-    if (val_fmt) val_fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+    if (val_fmt) val_fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_EMERGENCY_BREAK);
 
     if (!metadata_.has_value()) {
         LayoutRow r;
@@ -291,8 +291,7 @@ bool InfoPanel::on_mouse_move(float x, float y, bool& need_repaint) {
     return in_panel;
 }
 
-bool InfoPanel::on_mouse_down(float x, float y, bool& close_clicked, bool& need_repaint) {
-    close_clicked = false;
+bool InfoPanel::on_mouse_down(float x, float y, bool& need_repaint) {
     if (!visible_ || !rect_contains(bounds_, x, y)) {
         if (sel_row_ >= 0) { clear_selection(); need_repaint = true; }
         return false;
@@ -300,7 +299,6 @@ bool InfoPanel::on_mouse_down(float x, float y, bool& close_clicked, bool& need_
 
     if (rect_contains(close_btn_rect_, x, y)) {
         close_pressed_ = true;
-        close_clicked = true;
         need_repaint = true;
         return true;
     }
@@ -312,22 +310,24 @@ bool InfoPanel::on_mouse_down(float x, float y, bool& close_clicked, bool& need_
         return true;
     }
 
-    // Hit-test value rows for text selection
-    const float content_left = scroll_rect_.left + 16.0f;
-    for (int i = 0; i < static_cast<int>(rows_.size()); ++i) {
-        const auto& r = rows_[i];
-        if (r.kind != LayoutRow::Kind::KeyValue || !r.val_layout) continue;
-        const float vy = scroll_rect_.top + r.val_top - scroll_y_;
-        const float bottom = scroll_rect_.top + r.top + r.height - scroll_y_;
-        if (y >= vy && y <= bottom && x >= content_left && x <= scroll_rect_.right - 12.0f) {
-            BOOL trailing = FALSE, inside = FALSE;
-            DWRITE_HIT_TEST_METRICS htm{};
-            r.val_layout->HitTestPoint(x - content_left, y - vy, &trailing, &inside, &htm);
-            sel_row_ = i;
-            sel_anchor_ = sel_caret_ = htm.textPosition + (trailing ? htm.length : 0);
-            selecting_text_ = true;
-            need_repaint = true;
-            return true;
+    // Clip hit-testing to scroll_rect_ so clicking the header cannot select scrolled rows behind it
+    if (rect_contains(scroll_rect_, x, y)) {
+        const float content_left = scroll_rect_.left + 16.0f;
+        for (int i = 0; i < static_cast<int>(rows_.size()); ++i) {
+            const auto& r = rows_[i];
+            if (r.kind != LayoutRow::Kind::KeyValue || !r.val_layout) continue;
+            const float vy = scroll_rect_.top + r.val_top - scroll_y_;
+            const float bottom = scroll_rect_.top + r.top + r.height - scroll_y_;
+            if (y >= vy && y <= bottom && x >= content_left && x <= scroll_rect_.right - 12.0f) {
+                BOOL trailing = FALSE, inside = FALSE;
+                DWRITE_HIT_TEST_METRICS htm{};
+                r.val_layout->HitTestPoint(x - content_left, y - vy, &trailing, &inside, &htm);
+                sel_row_ = i;
+                sel_anchor_ = sel_caret_ = htm.textPosition + (trailing ? htm.length : 0);
+                selecting_text_ = true;
+                need_repaint = true;
+                return true;
+            }
         }
     }
 
@@ -336,10 +336,28 @@ bool InfoPanel::on_mouse_down(float x, float y, bool& close_clicked, bool& need_
     return true;
 }
 
-void InfoPanel::on_mouse_up(bool& need_repaint) {
-    if (close_pressed_) { close_pressed_ = false; need_repaint = true; }
-    dragging_thumb_ = false;
+void InfoPanel::on_mouse_up(float x, float y, bool& close_clicked, bool& need_repaint) {
+    close_clicked = false;
+    if (close_pressed_) {
+        close_pressed_ = false;
+        close_clicked = rect_contains(close_btn_rect_, x, y);
+        need_repaint = true;
+    }
+    if (dragging_thumb_) {
+        dragging_thumb_ = false;
+        scroll_hovered_ = rect_contains(thumb_rect_, x, y);
+        need_repaint = true;
+    }
     selecting_text_ = false;
+}
+
+void InfoPanel::cancel_drag(bool& need_repaint) {
+    if (close_pressed_ || dragging_thumb_ || selecting_text_) {
+        close_pressed_ = false;
+        dragging_thumb_ = false;
+        selecting_text_ = false;
+        need_repaint = true;
+    }
 }
 
 bool InfoPanel::on_mouse_wheel(int delta, bool& need_repaint) {

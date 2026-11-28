@@ -6,9 +6,9 @@
 
 #include <windows.h>
 #include <d2d1_3.h>
-#include <wincodec.h>
 #include <wrl/client.h>
 
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <vector>
@@ -16,9 +16,12 @@
 namespace viewra::ui {
 
 // Native per-pixel alpha layered popup window (WS_EX_LAYERED + UpdateLayeredWindow).
-// Renders crisp rounded corners and soft shadows on Windows 10/11 with zero black-corner artifacts.
+// Persists its own ID2D1DeviceContext5 and offscreen/staging bitmaps across hover repaints
+// so IconRenderer SVG caches stay bound to a stable device context with zero per-hover churn.
 class LayeredSurface {
 public:
+    void reset() noexcept;
+
     bool render_to_hwnd(
         HWND hwnd,
         RenderContext& rc,
@@ -31,7 +34,13 @@ public:
     );
 
 private:
-    Microsoft::WRL::ComPtr<IWICImagingFactory> wic_;
+    Microsoft::WRL::ComPtr<ID2D1DeviceContext5> dc_;
+    Microsoft::WRL::ComPtr<ID2D1Bitmap1> target_;
+    Microsoft::WRL::ComPtr<ID2D1Bitmap1> stage_;
+    uint64_t device_gen_ = 0;
+    int cached_w_ = 0;
+    int cached_h_ = 0;
+    float cached_dpi_ = 0.0f;
 };
 
 // Frameless translucent Fluent tooltip (auto-hides after 6000ms, click-through, non-activating).
@@ -42,6 +51,7 @@ public:
 
     void show_for_rect(HWND owner, const std::wstring& text, RECT control_screen_rect, const ThemePalette& palette);
     void hide();
+    void release_gpu_resources() noexcept { surface_.reset(); }
     [[nodiscard]] bool is_visible() const noexcept { return visible_; }
 
 private:

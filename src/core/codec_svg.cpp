@@ -24,9 +24,9 @@ SvgDecodedInfo decode_svg_memory(std::span<const uint8_t> bytes) {
 
     double base_w = doc->width();
     double base_h = doc->height();
-    if (base_w <= 0.0 || base_h <= 0.0) {
+    if (!std::isfinite(base_w) || !std::isfinite(base_h) || base_w <= 0.0 || base_h <= 0.0) {
         auto box = doc->boundingBox();
-        if (box.w > 0.0f && box.h > 0.0f) {
+        if (std::isfinite(box.w) && std::isfinite(box.h) && box.w > 0.0f && box.h > 0.0f) {
             base_w = static_cast<double>(box.w);
             base_h = static_cast<double>(box.h);
         } else {
@@ -43,8 +43,8 @@ SvgDecodedInfo decode_svg_memory(std::span<const uint8_t> bytes) {
         scale = 4096.0 / max_dim;
     }
 
-    const int render_w = std::max(1, static_cast<int>(std::llround(base_w * scale)));
-    const int render_h = std::max(1, static_cast<int>(std::llround(base_h * scale)));
+    const int render_w = std::clamp(static_cast<int>(std::llround(base_w * scale)), 1, 4096);
+    const int render_h = std::clamp(static_cast<int>(std::llround(base_h * scale)), 1, 4096);
 
     auto bmp = doc->renderToBitmap(render_w, render_h, 0x00000000u);
     if (bmp.isNull() || bmp.width() <= 0 || bmp.height() <= 0) {
@@ -54,6 +54,10 @@ SvgDecodedInfo decode_svg_memory(std::span<const uint8_t> bytes) {
 
     // lunasvg::Bitmap stores premultiplied ARGB32 (little-endian bytes: B, G, R, A == PBGRA8888!)
     ImageBuffer buf = ImageBuffer::allocate(bmp.width(), bmp.height(), true);
+    if (buf.empty()) {
+        info.error = "Unable to allocate SVG pixel buffer.";
+        return info;
+    }
     for (int y = 0; y < bmp.height(); ++y) {
         std::memcpy(
             buf.pixels.data() + static_cast<size_t>(y) * buf.stride,

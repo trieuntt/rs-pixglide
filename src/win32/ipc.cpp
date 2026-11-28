@@ -3,6 +3,7 @@
 
 #include <sddl.h>
 
+#include <algorithm>
 #include <fstream>
 #include <vector>
 
@@ -24,6 +25,53 @@ void allow_primary_foreground(const std::wstring& server_name) {
         if (::AllowSetForegroundWindow(pid)) return;
     }
     ::AllowSetForegroundWindow(ASFW_ANY);
+}
+
+// Build a Windows SECURITY_ATTRIBUTES granting GENERIC_ALL exclusively to the current user SID.
+struct CurrentUserSecurityAttributes {
+    SECURITY_ATTRIBUTES sa{};
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    bool valid = false;
+
+    CurrentUserSecurityAttributes() {
+        HANDLE token = nullptr;
+        if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &token)) return;
+        UniqueHandle tok_guard(token);
+
+        DWORD needed = 0;
+        ::GetTokenInformation(token, TokenUser, nullptr, 0, &needed);
+        if (needed == 0) return;
+        std::vector<uint8_t> buf(needed);
+        if (!::GetTokenInformation(token, TokenUser, buf.data(), needed, &needed)) return;
+
+        auto* tu = reinterpret_cast<TOKEN_USER*>(buf.data());
+        LPWSTR sid_str = nullptr;
+        if (!::ConvertSidToStringSidW(tu->User.Sid, &sid_str) || !sid_str) return;
+        std::wstring sddl = L"D:(A;;GA;;;" + std::wstring(sid_str) + L")";
+        ::LocalFree(sid_str);
+
+        if (::ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.c_str(), SDDL_REVISION_1, &sd, nullptr)) {
+            sa.nLength = sizeof(SECURITY_ATTRIBUTES);
+            sa.lpSecurityDescriptor = sd;
+            sa.bInheritHandle = FALSE;
+            valid = true;
+        }
+    }
+
+    ~CurrentUserSecurityAttributes() {
+        if (sd) ::LocalFree(sd);
+    }
+
+    SECURITY_ATTRIBUTES* get() noexcept { return valid ? &sa : nullptr; }
+};
+
+// Synchronously cancel and drain an in-flight overlapped IRP so the kernel NEVER writes
+// completion status into a destroyed stack OVERLAPPED or buffer.
+void cancel_and_drain_io(HANDLE hPipe, OVERLAPPED& ov) noexcept {
+    ::CancelIoEx(hPipe, &ov);
+    DWORD dummy = 0;
+    ::GetOverlappedResult(hPipe, &ov, &dummy, TRUE);
 }
 
 std::string json_escape_utf8(std::string_view s) {
@@ -52,8 +100,40 @@ std::string json_escape_utf8(std::string_view s) {
     return out;
 }
 
+bool parse_hex4(std::string_view s, size_t pos, unsigned int& out) noexcept {
+    if (pos + 4 > s.size()) return false;
+    unsigned int val = 0;
+    for (int k = 0; k < 4; ++k) {
+        char h = s[pos + k];
+        val <<= 4;
+        if (h >= '0' && h <= '9') val |= static_cast<unsigned int>(h - '0');
+        else if (h >= 'a' && h <= 'f') val |= static_cast<unsigned int>(h - 'a' + 10);
+        else if (h >= 'A' && h <= 'F') val |= static_cast<unsigned int>(h - 'A' + 10);
+        else return false;
+    }
+    out = val;
+    return true;
+}
+
+void append_utf8_codepoint(std::string& res, uint32_t cp) {
+    if (cp < 0x80u) {
+        res.push_back(static_cast<char>(cp));
+    } else if (cp < 0x800u) {
+        res.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+        res.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else if (cp < 0x10000u) {
+        res.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+        res.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+        res.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else if (cp <= 0x10FFFFu) {
+        res.push_back(static_cast<char>(0xF0u | (cp >> 18)));
+        res.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
+        res.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+        res.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    }
+}
+
 bool parse_json_path_field(std::string_view line, std::string& out_path) {
-    // Minimal strict parser for {"path": "..."} emitted by Viewra IPC
     const size_t key_pos = line.find("\"path\"");
     if (key_pos == std::string_view::npos) return false;
     const size_t colon = line.find(':', key_pos + 6);
@@ -80,32 +160,25 @@ bool parse_json_path_field(std::string_view line, std::string& out_path) {
                 case 'n': res.push_back('\n'); break;
                 case 'r': res.push_back('\r'); break;
                 case 't': res.push_back('\t'); break;
-                case 'u':
-                    if (i + 4 <= line.size()) {
-                        unsigned int cp = 0;
-                        bool ok = true;
-                        for (int k = 0; k < 4; ++k) {
-                            char h = line[i + k];
-                            cp <<= 4;
-                            if (h >= '0' && h <= '9') cp |= (h - '0');
-                            else if (h >= 'a' && h <= 'f') cp |= (h - 'a' + 10);
-                            else if (h >= 'A' && h <= 'F') cp |= (h - 'A' + 10);
-                            else ok = false;
-                        }
-                        if (ok) {
-                            i += 4;
-                            if (cp < 0x80) res.push_back(static_cast<char>(cp));
-                            else if (cp < 0x800) {
-                                res.push_back(static_cast<char>(0xC0 | (cp >> 6)));
-                                res.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-                            } else {
-                                res.push_back(static_cast<char>(0xE0 | (cp >> 12)));
-                                res.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-                                res.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+                case 'u': {
+                    unsigned int cp = 0;
+                    if (parse_hex4(line, i, cp)) {
+                        i += 4;
+                        // Combine UTF-16 surrogate pairs for non-BMP characters (e.g. emoji in filenames)
+                        if (cp >= 0xD800u && cp <= 0xDBFFu &&
+                            i + 6 <= line.size() && line[i] == '\\' && line[i + 1] == 'u') {
+                            unsigned int low = 0;
+                            if (parse_hex4(line, i + 2, low) && low >= 0xDC00u && low <= 0xDFFFu) {
+                                i += 6;
+                                uint32_t full = 0x10000u + (((cp - 0xD800u) << 10) | (low - 0xDC00u));
+                                append_utf8_codepoint(res, full);
+                                break;
                             }
                         }
+                        append_utf8_codepoint(res, cp);
                     }
                     break;
+                }
                 default: res.push_back(esc); break;
             }
         } else {
@@ -143,21 +216,27 @@ bool try_send_to_primary(
     int timeout_ms
 ) {
     const std::wstring pipe_name = pipe_full_path(server_name);
-    const DWORD wait_ms = static_cast<DWORD>(std::min(timeout_ms, 250));
+    const ULONGLONG deadline = ::GetTickCount64() + static_cast<ULONGLONG>(std::max(100, timeout_ms));
 
     HANDLE hPipe = INVALID_HANDLE_VALUE;
-    for (int attempt = 0; attempt < 2; ++attempt) {
+    for (;;) {
         hPipe = ::CreateFileW(
             pipe_name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
             OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
         if (hPipe != INVALID_HANDLE_VALUE) break;
-        if (::GetLastError() == ERROR_PIPE_BUSY) {
-            if (!::WaitNamedPipeW(pipe_name.c_str(), wait_ms)) return false;
-        } else {
-            return false;
+
+        const DWORD err = ::GetLastError();
+        if (err == ERROR_PIPE_BUSY) {
+            const ULONGLONG now = ::GetTickCount64();
+            if (now >= deadline) return false;
+            const DWORD remain = static_cast<DWORD>(std::min<ULONGLONG>(deadline - now, 250ULL));
+            if (!::WaitNamedPipeW(pipe_name.c_str(), remain)) {
+                if (::GetTickCount64() >= deadline) return false;
+            }
+            continue;
         }
+        return false;
     }
-    if (hPipe == INVALID_HANDLE_VALUE) return false;
 
     UniqueHandle guard(hPipe);
     allow_primary_foreground(server_name);
@@ -171,13 +250,15 @@ bool try_send_to_primary(
     std::string payload = "{\"path\":\"" + json_escape_utf8(path_utf8) + "\"}\n";
 
     UniqueHandle ev(::CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    if (!ev) return false;
+
     OVERLAPPED ov{};
     ov.hEvent = ev.get();
     DWORD written = 0;
     if (!::WriteFile(hPipe, payload.data(), static_cast<DWORD>(payload.size()), &written, &ov)) {
         if (::GetLastError() != ERROR_IO_PENDING) return false;
         if (::WaitForSingleObject(ev.get(), static_cast<DWORD>(timeout_ms)) != WAIT_OBJECT_0) {
-            ::CancelIo(hPipe);
+            cancel_and_drain_io(hPipe, ov);
             return false;
         }
         if (!::GetOverlappedResult(hPipe, &ov, &written, FALSE) || written == 0) return false;
@@ -195,7 +276,7 @@ bool try_send_to_primary(
         if (::WaitForSingleObject(ev.get(), static_cast<DWORD>(timeout_ms)) == WAIT_OBJECT_0) {
             read_ok = ::GetOverlappedResult(hPipe, &ov, &got, FALSE) != 0;
         } else {
-            ::CancelIo(hPipe);
+            cancel_and_drain_io(hPipe, ov);
         }
     }
     if (!read_ok || got == 0) return false;
@@ -216,8 +297,9 @@ PrimaryElectionLock::~PrimaryElectionLock() {
 
 bool PrimaryElectionLock::try_lock() {
     if (locked_) return true;
+    CurrentUserSecurityAttributes sec;
     std::wstring mutex_name = L"Local\\" + server_name_ + L"_PrimaryMutex";
-    HANDLE h = ::CreateMutexW(nullptr, FALSE, mutex_name.c_str());
+    HANDLE h = ::CreateMutexW(sec.get(), FALSE, mutex_name.c_str());
     if (!h) return false;
     DWORD wait = ::WaitForSingleObject(h, 0);
     if (wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED) {
@@ -277,23 +359,30 @@ void IpcServer::stop() {
 void IpcServer::listen_loop() {
     const std::wstring pipe_name = pipe_full_path(server_name_);
     UniqueHandle io_event(::CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    if (!io_event) return;
 
+    CurrentUserSecurityAttributes sec;
+
+    // Keep the named pipe instance alive across connections via DisconnectNamedPipe
+    // so concurrent Explorer multi-select launches see ERROR_PIPE_BUSY instead of ERROR_FILE_NOT_FOUND.
+    HANDLE hPipe = INVALID_HANDLE_VALUE;
     while (running_.load()) {
-        HANDLE hPipe = ::CreateNamedPipeW(
-            pipe_name.c_str(),
-            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
-            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-            PIPE_UNLIMITED_INSTANCES,
-            4096,
-            4096,
-            0,
-            nullptr
-        );
         if (hPipe == INVALID_HANDLE_VALUE) {
-            if (::WaitForSingleObject(stop_event_, 50) == WAIT_OBJECT_0) break;
-            continue;
+            hPipe = ::CreateNamedPipeW(
+                pipe_name.c_str(),
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                PIPE_UNLIMITED_INSTANCES,
+                4096,
+                4096,
+                0,
+                sec.get()
+            );
+            if (hPipe == INVALID_HANDLE_VALUE) {
+                if (::WaitForSingleObject(stop_event_, 50) == WAIT_OBJECT_0) break;
+                continue;
+            }
         }
-        UniqueHandle pipe_guard(hPipe);
 
         ::ResetEvent(io_event.get());
         OVERLAPPED ov{};
@@ -310,17 +399,25 @@ void IpcServer::listen_loop() {
                 HANDLE waits[2] = {stop_event_, io_event.get()};
                 DWORD w = ::WaitForMultipleObjects(2, waits, FALSE, INFINITE);
                 if (w == WAIT_OBJECT_0) {
-                    ::CancelIo(hPipe);
+                    cancel_and_drain_io(hPipe, ov);
                     break;
                 }
                 if (w == WAIT_OBJECT_0 + 1) {
                     DWORD dummy = 0;
                     connected = ::GetOverlappedResult(hPipe, &ov, &dummy, FALSE) != 0;
                 }
+            } else {
+                // Pipe broken; recreate cleanly
+                ::CloseHandle(hPipe);
+                hPipe = INVALID_HANDLE_VALUE;
+                continue;
             }
         }
 
-        if (!connected || !running_.load()) continue;
+        if (!connected || !running_.load()) {
+            ::DisconnectNamedPipe(hPipe);
+            continue;
+        }
 
         std::string buf;
         char chunk[1024];
@@ -337,7 +434,7 @@ void IpcServer::listen_loop() {
                     if (w == WAIT_OBJECT_0 + 1) {
                         ok = ::GetOverlappedResult(hPipe, &ov, &got, FALSE) != 0;
                     } else {
-                        ::CancelIo(hPipe);
+                        cancel_and_drain_io(hPipe, ov);
                         break;
                     }
                 } else {
@@ -356,7 +453,11 @@ void IpcServer::listen_loop() {
             ov.hEvent = io_event.get();
             DWORD written = 0;
             if (!::WriteFile(hPipe, ack, 3, &written, &ov) && ::GetLastError() == ERROR_IO_PENDING) {
-                ::WaitForSingleObject(io_event.get(), 500);
+                if (::WaitForSingleObject(io_event.get(), 500) != WAIT_OBJECT_0) {
+                    cancel_and_drain_io(hPipe, ov);
+                } else {
+                    ::GetOverlappedResult(hPipe, &ov, &written, FALSE);
+                }
             }
             ::FlushFileBuffers(hPipe);
             ::DisconnectNamedPipe(hPipe);
@@ -364,6 +465,10 @@ void IpcServer::listen_loop() {
         } else {
             ::DisconnectNamedPipe(hPipe);
         }
+    }
+
+    if (hPipe != INVALID_HANDLE_VALUE) {
+        ::CloseHandle(hPipe);
     }
 }
 
