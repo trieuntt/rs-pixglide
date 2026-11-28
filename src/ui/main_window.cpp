@@ -131,7 +131,7 @@ void MainWindow::handle_device_lost_recovery() {
     }
 }
 
-bool MainWindow::create_and_show() {
+bool MainWindow::create_and_show(bool show) {
     static bool registered = false;
     if (!registered) {
         WNDCLASSEXW wc{};
@@ -224,25 +224,29 @@ bool MainWindow::create_and_show() {
         return false;
     }
 
-    // Apply initial window state (Maximized by default, or restored if enabled)
-    bool restored = false;
-    if (settings_.remember_window_state()) {
-        if (auto wp = settings_.window_placement()) {
-            WINDOWPLACEMENT p = *wp;
-            if (p.showCmd == SW_SHOWMINIMIZED) p.showCmd = SW_SHOWNORMAL;
-            if (::SetWindowPlacement(hwnd_, &p)) {
-                restored = true;
+    if (show) {
+        // Apply initial window state (Maximized by default, or restored if enabled)
+        bool restored = false;
+        if (settings_.remember_window_state()) {
+            if (auto wp = settings_.window_placement()) {
+                WINDOWPLACEMENT p = *wp;
+                if (p.showCmd == SW_SHOWMINIMIZED) p.showCmd = SW_SHOWNORMAL;
+                if (::SetWindowPlacement(hwnd_, &p)) {
+                    restored = true;
+                }
             }
         }
-    }
-    if (!restored) {
-        ::ShowWindow(hwnd_, SW_SHOWMAXIMIZED);
+        if (!restored) {
+            ::ShowWindow(hwnd_, SW_SHOWMAXIMIZED);
+        }
     }
 
     theme_mgr_.apply_window_titlebar(hwnd_);
     update_layout();
     invalidate();
-    ::UpdateWindow(hwnd_);
+    if (show) {
+        ::UpdateWindow(hwnd_);
+    }
     return true;
 }
 
@@ -481,8 +485,11 @@ LRESULT MainWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
                 canvas_.camera().toggle_fit_actual(true);
                 start_zoom_timer();
                 invalidate();
+                return 0;
             }
-            return 0;
+            // Outside the image canvas (e.g., rapid clicks on toolbar buttons or InfoPanel),
+            // treat the second click of a double-click identically to a normal left-button press.
+            [[fallthrough]];
         }
         case WM_LBUTTONDOWN: {
             tooltip_.hide();
@@ -528,29 +535,44 @@ LRESULT MainWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_LBUTTONUP: {
-            if (::GetCapture() == hwnd_) ::ReleaseCapture();
             float x = static_cast<float>(GET_X_LPARAM(lp)) / scale;
             float y = static_cast<float>(GET_Y_LPARAM(lp)) / scale;
 
+            // Consume press/drag state BEFORE ReleaseCapture(), because ReleaseCapture()
+            // synchronously sends WM_CAPTURECHANGED which cancels any still-active state.
             bool dirty = false;
             bool close_info = false;
             info_panel_.on_mouse_up(x, y, close_info, dirty);
+
+            const bool was_panning = canvas_.is_panning();
+            if (was_panning) {
+                canvas_.end_pan();
+            }
+
+            const int clicked_tb = pressed_tb_;
+            if (pressed_tb_ >= 0) {
+                pressed_tb_ = -1;
+                dirty = true;
+            }
+
+            // Release capture BEFORE invoking click actions (menus / modal dialogs / fullscreen)
+            // so MainWindow never retains mouse capture while a popup or dialog is open.
+            if (::GetCapture() == hwnd_) {
+                ::ReleaseCapture();
+            }
+
+            if (was_panning) {
+                current_cursor_ = canvas_.cursor_id();
+                ::SetCursor(::LoadCursorW(nullptr, current_cursor_));
+            }
+
             if (close_info) {
                 toggle_info_panel();
                 return 0;
             }
-            if (canvas_.is_panning()) {
-                canvas_.end_pan();
-                current_cursor_ = canvas_.cursor_id();
-                ::SetCursor(::LoadCursorW(nullptr, current_cursor_));
-            }
-            if (pressed_tb_ >= 0) {
-                int id = pressed_tb_;
-                pressed_tb_ = -1;
-                if (rect_contains(tb_rects_[id], x, y) && is_toolbar_btn_enabled(id)) {
-                    handle_toolbar_click(id);
-                }
-                dirty = true;
+
+            if (clicked_tb >= 0 && rect_contains(tb_rects_[clicked_tb], x, y) && is_toolbar_btn_enabled(clicked_tb)) {
+                handle_toolbar_click(clicked_tb);
             }
             if (dirty) invalidate();
             return 0;

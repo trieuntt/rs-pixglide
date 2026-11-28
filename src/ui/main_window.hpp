@@ -39,7 +39,7 @@ public:
     MainWindow(const MainWindow&) = delete;
     MainWindow& operator=(const MainWindow&) = delete;
 
-    bool create_and_show();
+    bool create_and_show(bool show = true);
     void open_image(const std::filesystem::path& path);
     void bring_to_front();
     void close_window();
@@ -48,6 +48,7 @@ public:
     [[nodiscard]] bool is_empty_window() const noexcept { return !current_path_.has_value() && !canvas_.has_image(); }
 
 private:
+    friend struct MainWindowTestPeer;
     enum ToolbarBtnId : int {
         BtnPrev = 0,
         BtnNext,
