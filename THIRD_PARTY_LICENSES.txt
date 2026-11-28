@@ -1,0 +1,28 @@
+Viewra - Third-Party Open Source Notices
+========================================
+
+Viewra dynamically links the following open-source libraries as separate DLLs
+(distributed alongside Viewra.exe so users can replace LGPL libraries freely):
+
+1. libheif (heif.dll) - Decode-only configuration (libde265 + dav1d, no x265)
+   License: GNU Lesser General Public License v3.0 (LGPL-3.0-only)
+   Source: https://github.com/strukturag/libheif
+
+2. libde265 (libde265.dll) - HEVC/H.265 software decoder for HEIC/HEIF
+   License: GNU Lesser General Public License v3.0 (LGPL-3.0-only)
+   Source: https://github.com/strukturag/libde265
+
+3. dav1d (dav1d.dll) - AV1 software decoder for AVIF
+   License: BSD-2-Clause
+   Source: https://code.videolan.org/videolan/dav1d
+
+4. libwebp (libwebp.dll, libwebpdemux.dll, libwebpmux.dll, libsharpyuv.dll)
+   License: BSD-3-Clause
+   Source: https://chromium.googlesource.com/webm/libwebp
+
+5. LunaSVG (lunasvg.dll) & PlutoVG (plutovg.dll) - Vector SVG renderer
+   License: MIT
+   Source: https://github.com/sammycage/lunasvg
+
+6. Microsoft Visual C++ 2022 Redistributable CRT (vcruntime140.dll, vcruntime140_1.dll, msvcp140.dll, etc.)
+   Copyright (c) Microsoft Corporation. Redistributed under the Visual Studio 2022 License Terms.
