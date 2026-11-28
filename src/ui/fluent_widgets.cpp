@@ -17,22 +17,43 @@ ComPtr<ID2D1SolidColorBrush> make_brush(ID2D1DeviceContext5* dc, D2D1_COLOR_F c)
     return b;
 }
 
+D2D1_RECT_F snap_rect_px(ID2D1DeviceContext5* dc, D2D1_RECT_F r) noexcept {
+    FLOAT dpi_x = 96.0f, dpi_y = 96.0f;
+    dc->GetDpi(&dpi_x, &dpi_y);
+    const float sx = std::max(1.0f, dpi_x / 96.0f);
+    const float sy = std::max(1.0f, dpi_y / 96.0f);
+    return {
+        std::round(r.left * sx) / sx,
+        std::round(r.top * sy) / sy,
+        std::round(r.right * sx) / sx,
+        std::round(r.bottom * sy) / sy,
+    };
+}
+
 } // namespace
 
 void fill_rounded(ID2D1DeviceContext5* dc, D2D1_RECT_F r, float radius, D2D1_COLOR_F fill) {
     if (fill.a <= 0.001f) return;
     auto brush = make_brush(dc, fill);
     if (!brush) return;
-    dc->FillRoundedRectangle(D2D1::RoundedRect(r, radius, radius), brush.Get());
+    const D2D1_RECT_F sr = snap_rect_px(dc, r);
+    dc->FillRoundedRectangle(D2D1::RoundedRect(sr, radius, radius), brush.Get());
 }
 
 void stroke_rounded(ID2D1DeviceContext5* dc, D2D1_RECT_F r, float radius, D2D1_COLOR_F stroke, float width) {
     if (stroke.a <= 0.001f || width <= 0.0f) return;
     auto brush = make_brush(dc, stroke);
     if (!brush) return;
-    const float half = width * 0.5f;
-    D2D1_RECT_F inset{r.left + half, r.top + half, r.right - half, r.bottom - half};
-    dc->DrawRoundedRectangle(D2D1::RoundedRect(inset, std::max(0.0f, radius - half), std::max(0.0f, radius - half)), brush.Get(), width);
+    FLOAT dpi_x = 96.0f, dpi_y = 96.0f;
+    dc->GetDpi(&dpi_x, &dpi_y);
+    const float sx = std::max(1.0f, dpi_x / 96.0f);
+    const float sy = std::max(1.0f, dpi_y / 96.0f);
+    const float sw = std::max(1.0f, std::round(width * sx)) / sx;
+    const float sh = std::max(1.0f, std::round(width * sy)) / sy;
+    const D2D1_RECT_F sr = snap_rect_px(dc, r);
+    D2D1_RECT_F inset{sr.left + sw * 0.5f, sr.top + sh * 0.5f, sr.right - sw * 0.5f, sr.bottom - sh * 0.5f};
+    const float rad = std::max(0.0f, radius - sw * 0.5f);
+    dc->DrawRoundedRectangle(D2D1::RoundedRect(inset, rad, rad), brush.Get(), sw);
 }
 
 void draw_focus_ring(ID2D1DeviceContext5* dc, D2D1_RECT_F r, float radius, const ThemePalette& p) {
@@ -121,13 +142,13 @@ void draw_button(
             break;
         case ButtonVariant::ZoomPill:
             font_size = 12.5f;
-            weight = DWRITE_FONT_WEIGHT_MEDIUM;
+            weight = DWRITE_FONT_WEIGHT_NORMAL;
             if (st.disabled) {
                 fg = p.text_disabled;
             } else {
                 if (st.pressed) bg = p.surface_pressed;
                 else if (st.hovered) bg = p.surface_hover;
-                fg = st.hovered ? p.text_primary : p.icon_toolbar;
+                fg = p.text_primary;
             }
             break;
         case ButtonVariant::PresetChip:

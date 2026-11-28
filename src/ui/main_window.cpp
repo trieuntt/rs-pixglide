@@ -741,14 +741,17 @@ LRESULT MainWindow::handle_message(UINT msg, WPARAM wp, LPARAM lp) {
 
 void MainWindow::update_layout() {
     if (!rt_.valid()) return;
+    const float scale = (rt_.dpi > 0.0f ? rt_.dpi : 96.0f) / 96.0f;
+    auto snap = [scale](float v) noexcept { return std::round(v * scale) / scale; };
+
     const float w = static_cast<float>(rt_.pixel_width) * 96.0f / rt_.dpi;
     const float h = static_cast<float>(rt_.pixel_height) * 96.0f / rt_.dpi;
 
     const float tb_h = is_fullscreen_ ? 0.0f : kToolbarHeight;
-    const float work_h = std::max(1.0f, h - tb_h);
+    const float work_h = snap(std::max(1.0f, h - tb_h));
     const float info_w = info_panel_.is_visible() ? InfoPanel::kWidth : 0.0f;
 
-    canvas_rect_ = {0.0f, 0.0f, std::max(1.0f, w - info_w), work_h};
+    canvas_rect_ = {0.0f, 0.0f, snap(std::max(1.0f, w - info_w)), work_h};
     canvas_.set_bounds(canvas_rect_);
 
     if (info_panel_.is_visible()) {
@@ -760,7 +763,7 @@ void MainWindow::update_layout() {
         const bool very_compact = (w < 510.0f);
         const bool compact = (w < 560.0f);
         const float gap = compact ? 2.0f : 6.0f;
-        const float cy = toolbar_rect_.top + kToolbarHeight * 0.5f;
+        const float cy = toolbar_rect_.top + (h - work_h) * 0.5f;
         const float btn_sz = very_compact ? 30.0f : 32.0f;
         const float sep_w = 1.0f;
         const float pill_w = compact ? 48.0f : 52.0f;
@@ -768,17 +771,19 @@ void MainWindow::update_layout() {
 
         // Center cluster width: 9 icon buttons + 1 ZoomPill + 3 separators + 12 gaps
         const float center_w = 9.0f * btn_sz + pill_w + 3.0f * sep_w + 12.0f * gap;
-        float x = std::max(edge_pad, (w - center_w) * 0.5f);
+        float x = snap(std::max(edge_pad, (w - center_w) * 0.5f));
 
         // Right cluster (always anchored right)
         const float right_w = 3.0f * btn_sz + 2.0f * gap;
-        const float right_x = w - edge_pad - right_w;
+        const float right_x = snap(w - edge_pad - right_w);
         if (x + center_w + 4.0f > right_x) {
-            x = std::max(edge_pad, right_x - center_w - 4.0f);
+            x = snap(std::max(edge_pad, right_x - center_w - 4.0f));
         }
 
         auto place_btn = [&](int id, float bw, float bh) {
-            tb_rects_[id] = {x, cy - bh * 0.5f, x + bw, cy + bh * 0.5f};
+            const float bx = snap(x);
+            const float by = snap(cy - bh * 0.5f);
+            tb_rects_[id] = {bx, by, snap(bx + bw), snap(by + bh)};
             x += bw + gap;
         };
 
@@ -802,9 +807,9 @@ void MainWindow::update_layout() {
         place_btn(BtnSettings, btn_sz, btn_sz);
     }
 
-    const float ecx = (canvas_rect_.left + canvas_rect_.right) * 0.5f;
-    const float ecy = (canvas_rect_.top + canvas_rect_.bottom) * 0.5f;
-    empty_open_btn_ = {ecx - 86.0f, ecy + 42.0f, ecx + 86.0f, ecy + 72.0f};
+    const float ecx = snap((canvas_rect_.left + canvas_rect_.right) * 0.5f);
+    const float ecy = snap((canvas_rect_.top + canvas_rect_.bottom) * 0.5f);
+    empty_open_btn_ = {snap(ecx - 86.0f), snap(ecy + 42.0f), snap(ecx + 86.0f), snap(ecy + 72.0f)};
 }
 
 void MainWindow::paint() {
@@ -880,29 +885,33 @@ void MainWindow::paint_empty_overlay(const ThemePalette& p) {
 }
 
 void MainWindow::paint_toolbar(float w, float h, const ThemePalette& p) {
-    ComPtr<ID2D1SolidColorBrush> bg_b, div_b, sec_b;
+    const float scale = (rt_.dpi > 0.0f ? rt_.dpi : 96.0f) / 96.0f;
+    const float px1 = 1.0f / scale;
+    auto snap = [scale](float v) noexcept { return std::round(v * scale) / scale; };
+
+    ComPtr<ID2D1SolidColorBrush> bg_b, div_b, meta_b;
     rt_.dc->CreateSolidColorBrush(p.surface_toolbar, &bg_b);
     rt_.dc->CreateSolidColorBrush(p.border_subtle, &div_b);
-    rt_.dc->CreateSolidColorBrush(p.text_secondary, &sec_b);
+    rt_.dc->CreateSolidColorBrush(p.text_primary, &meta_b);
 
     rt_.dc->FillRectangle(toolbar_rect_, bg_b.Get());
-    rt_.dc->FillRectangle(D2D1::RectF(0.0f, toolbar_rect_.top, w, toolbar_rect_.top + 1.0f), div_b.Get());
+    rt_.dc->FillRectangle(D2D1::RectF(0.0f, toolbar_rect_.top, w, toolbar_rect_.top + px1), div_b.Get());
 
     // Left metadata label (hidden when w < 720px per responsive spec, ellipsis-trimmed cleanly)
     if (w >= 720.0f) {
         std::wstring meta = build_toolbar_meta_text();
         if (!meta.empty()) {
-            auto fmt = rc_.create_ellipsis_text_format(12.0f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            if (fmt && sec_b) {
-                D2D1_RECT_F mr{10.0f, toolbar_rect_.top, std::max(10.0f, tb_rects_[BtnPrev].left - 8.0f), h};
-                rt_.dc->DrawTextW(meta.c_str(), static_cast<UINT32>(meta.size()), fmt.Get(), mr, sec_b.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            auto fmt = rc_.create_ellipsis_text_format(12.5f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            if (fmt && meta_b) {
+                D2D1_RECT_F mr{snap(12.0f), snap(toolbar_rect_.top), snap(std::max(12.0f, tb_rects_[BtnPrev].left - 8.0f)), snap(h)};
+                rt_.dc->DrawTextW(meta.c_str(), static_cast<UINT32>(meta.size()), fmt.Get(), mr, meta_b.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
             }
         }
     }
 
     auto draw_sep_between = [&](int left_btn, int right_btn) {
-        float sx = (tb_rects_[left_btn].right + tb_rects_[right_btn].left) * 0.5f;
-        rt_.dc->FillRectangle(D2D1::RectF(sx - 0.5f, toolbar_rect_.top + 10.0f, sx + 0.5f, h - 10.0f), div_b.Get());
+        const float sx = snap((tb_rects_[left_btn].right + tb_rects_[right_btn].left) * 0.5f);
+        rt_.dc->FillRectangle(D2D1::RectF(sx, snap(toolbar_rect_.top + 10.0f), sx + px1, snap(h - 10.0f)), div_b.Get());
     };
     draw_sep_between(BtnNext, BtnZoomOut);
     draw_sep_between(BtnZoomIn, BtnRotateLeft);

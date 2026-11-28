@@ -39,14 +39,17 @@ bool RenderContext::initialize() {
         if (FAILED(::DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory3), &dwrite_factory_))) {
             return false;
         }
+        // Prefer classic TrueType-hinted "Segoe UI" over unhinted variable fonts so small UI text
+        // (11-14 DIP) snaps cleanly to the pixel grid on 100%-125% DPI monitors (matching native Win32/Explorer).
+        font_family_ = L"Segoe UI";
         ComPtr<IDWriteFontCollection> coll;
         if (SUCCEEDED(dwrite_factory_->GetSystemFontCollection(&coll)) && coll) {
             UINT32 idx = 0;
             BOOL exists = FALSE;
-            if (SUCCEEDED(coll->FindFamilyName(L"Segoe UI Variable Text", &idx, &exists)) && exists) {
-                font_family_ = L"Segoe UI Variable Text";
-            } else {
-                font_family_ = L"Segoe UI";
+            if (FAILED(coll->FindFamilyName(L"Segoe UI", &idx, &exists)) || !exists) {
+                if (SUCCEEDED(coll->FindFamilyName(L"Segoe UI Variable Text", &idx, &exists)) && exists) {
+                    font_family_ = L"Segoe UI Variable Text";
+                }
             }
         }
     }
@@ -143,6 +146,52 @@ bool RenderContext::recover_device_lost(uint64_t seen_generation) {
     return ok;
 }
 
+void RenderContext::apply_crisp_text_params(
+    ID2D1DeviceContext5* dc,
+    HWND hwnd,
+    float dpi,
+    bool opaque_target
+) const {
+    if (!dc || !dwrite_factory_) return;
+
+    HMONITOR mon = (hwnd && ::IsWindow(hwnd))
+                       ? ::MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
+                       : ::MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+
+    ComPtr<IDWriteRenderingParams> base_params;
+    if (mon) {
+        dwrite_factory_->CreateMonitorRenderingParams(mon, &base_params);
+    }
+    if (!base_params) {
+        dwrite_factory_->CreateRenderingParams(&base_params);
+    }
+
+    const float gamma = base_params ? base_params->GetGamma() : 1.8f;
+    const float contrast = std::max(0.65f, base_params ? base_params->GetEnhancedContrast() : 0.5f);
+    const float ct_level = opaque_target ? std::max(0.85f, base_params ? base_params->GetClearTypeLevel() : 1.0f) : 0.0f;
+    const DWRITE_PIXEL_GEOMETRY geom =
+        opaque_target
+            ? ((base_params && base_params->GetPixelGeometry() != DWRITE_PIXEL_GEOMETRY_FLAT)
+                   ? base_params->GetPixelGeometry()
+                   : DWRITE_PIXEL_GEOMETRY_RGB)
+            : DWRITE_PIXEL_GEOMETRY_FLAT;
+
+    // At 100%-125% DPI (<=120 DPI), GDI_NATURAL aligns glyph stems strictly to the pixel grid
+    // for razor-sharp text matching native Win32/Explorer/IrfanView. At 150%+ HiDPI, NATURAL_SYMMETRIC
+    // yields crisp proportional rendering without distortion.
+    const DWRITE_RENDERING_MODE mode =
+        opaque_target
+            ? ((dpi <= 120.5f) ? DWRITE_RENDERING_MODE_CLEARTYPE_GDI_NATURAL
+                               : DWRITE_RENDERING_MODE_CLEARTYPE_NATURAL_SYMMETRIC)
+            : DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC;
+
+    ComPtr<IDWriteRenderingParams> custom;
+    if (SUCCEEDED(dwrite_factory_->CreateCustomRenderingParams(gamma, contrast, ct_level, geom, mode, &custom)) && custom) {
+        dc->SetTextRenderingParams(custom.Get());
+    }
+    dc->SetTextAntialiasMode(opaque_target ? D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE : D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+}
+
 bool RenderContext::bind_backbuffer(WindowRenderTarget& target) {
     ComPtr<IDXGISurface> surface;
     if (FAILED(target.swap_chain->GetBuffer(0, IID_PPV_ARGS(&surface)))) return false;
@@ -159,7 +208,7 @@ bool RenderContext::bind_backbuffer(WindowRenderTarget& target) {
     }
     target.dc->SetTarget(target.target_bitmap.Get());
     target.dc->SetDpi(target.dpi, target.dpi);
-    target.dc->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    apply_crisp_text_params(target.dc.Get(), target.hwnd, target.dpi, /*opaque_target=*/true);
     return true;
 }
 
@@ -207,6 +256,7 @@ bool RenderContext::create_window_target(
         return false;
     }
 
+    out.hwnd = hwnd;
     out.pixel_width = safe_w;
     out.pixel_height = safe_h;
     out.dpi = std::max(96.0f, dpi);

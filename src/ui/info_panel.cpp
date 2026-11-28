@@ -3,6 +3,7 @@
 #include "win32/win_utils.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <ctime>
 
@@ -180,42 +181,53 @@ void InfoPanel::paint(
     dc->CreateSolidColorBrush(p.accent, &acc_b);
     dc->CreateSolidColorBrush(p.accent_text, &acc_txt_b);
 
+    FLOAT dpi_x = 96.0f, dpi_y = 96.0f;
+    dc->GetDpi(&dpi_x, &dpi_y);
+    const float sx = std::max(1.0f, dpi_x / 96.0f);
+    const float sy = std::max(1.0f, dpi_y / 96.0f);
+    const float px_x = 1.0f / sx;
+    const float px_y = 1.0f / sy;
+    auto snap_x = [sx](float v) noexcept { return std::round(v * sx) / sx; };
+    auto snap_y = [sy](float v) noexcept { return std::round(v * sy) / sy; };
+
     dc->FillRectangle(bounds_, bg_b.Get());
-    // Left border
-    dc->FillRectangle(D2D1::RectF(bounds_.left, bounds_.top, bounds_.left + 1.0f, bounds_.bottom), div_b.Get());
+    // Left border (exact 1 physical pixel)
+    const float lx = snap_x(bounds_.left);
+    dc->FillRectangle(D2D1::RectF(lx, bounds_.top, lx + px_x, bounds_.bottom), div_b.Get());
 
     // Header
     auto title_fmt = rc.create_text_format(15.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     if (title_fmt) {
-        D2D1_RECT_F tr{header_rect_.left + 16.0f, header_rect_.top, close_btn_rect_.left - 8.0f, header_rect_.bottom};
+        D2D1_RECT_F tr{snap_x(header_rect_.left + 16.0f), snap_y(header_rect_.top), snap_x(close_btn_rect_.left - 8.0f), snap_y(header_rect_.bottom)};
         dc->DrawTextW(L"Image Properties", 16, title_fmt.Get(), tr, pri_b.Get());
     }
     WidgetState close_st{.hovered = close_hovered_, .pressed = close_pressed_};
     fluent::draw_icon_button(dc, icons, close_btn_rect_, IconId::Close, 16.0f, close_st, p);
 
-    // Header divider
-    dc->FillRectangle(D2D1::RectF(bounds_.left + 1.0f, header_rect_.bottom, bounds_.right, header_rect_.bottom + 1.0f), div_b.Get());
+    // Header divider (exact 1 physical pixel)
+    const float hy = snap_y(header_rect_.bottom);
+    dc->FillRectangle(D2D1::RectF(lx + px_x, hy, bounds_.right, hy + px_y), div_b.Get());
 
     // Scrollable body
     dc->PushAxisAlignedClip(scroll_rect_, D2D1_ANTIALIAS_MODE_ALIASED);
 
-    auto sec_fmt = rc.create_text_format(11.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+    auto sec_fmt = rc.create_text_format(11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
     auto key_fmt = rc.create_text_format(12.0f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
     auto empty_fmt = rc.create_text_format(13.0f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
 
-    const float content_left = scroll_rect_.left + 16.0f;
-    const float content_right = scroll_rect_.right - 16.0f;
+    const float content_left = snap_x(scroll_rect_.left + 16.0f);
+    const float content_right = snap_x(scroll_rect_.right - 16.0f);
 
     for (int i = 0; i < static_cast<int>(rows_.size()); ++i) {
         const auto& r = rows_[i];
-        const float ry = scroll_rect_.top + r.top - scroll_y_;
+        const float ry = snap_y(scroll_rect_.top + r.top - scroll_y_);
         if (ry + r.height < scroll_rect_.top || ry > scroll_rect_.bottom) continue;
 
         if (r.kind == LayoutRow::Kind::Section && sec_fmt) {
             dc->DrawTextW(r.key.c_str(), static_cast<UINT32>(r.key.size()), sec_fmt.Get(),
                           D2D1::RectF(content_left, ry, content_right, ry + r.height), sec_b.Get());
         } else if (r.kind == LayoutRow::Kind::Divider) {
-            dc->FillRectangle(D2D1::RectF(content_left, ry, content_right, ry + 1.0f), div_b.Get());
+            dc->FillRectangle(D2D1::RectF(content_left, ry, content_right, ry + px_y), div_b.Get());
         } else if (r.kind == LayoutRow::Kind::Empty && empty_fmt) {
             dc->DrawTextW(r.value.c_str(), static_cast<UINT32>(r.value.size()), empty_fmt.Get(),
                           D2D1::RectF(content_left, ry, content_right, ry + r.height), sec_b.Get());
@@ -224,7 +236,7 @@ void InfoPanel::paint(
                 dc->DrawTextW(r.key.c_str(), static_cast<UINT32>(r.key.size()), key_fmt.Get(),
                               D2D1::RectF(content_left, ry, content_right, ry + 17.0f), sec_b.Get());
             }
-            const float vy = scroll_rect_.top + r.val_top - scroll_y_;
+            const float vy = snap_y(scroll_rect_.top + r.val_top - scroll_y_);
             if (r.val_layout) {
                 // Draw selection highlight if this row is selected
                 if (i == sel_row_ && sel_anchor_ != sel_caret_) {

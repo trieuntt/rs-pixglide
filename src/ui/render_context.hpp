@@ -18,6 +18,7 @@
 namespace viewra::ui {
 
 struct WindowRenderTarget {
+    HWND hwnd = nullptr;
     Microsoft::WRL::ComPtr<IDXGISwapChain1> swap_chain;
     Microsoft::WRL::ComPtr<ID2D1DeviceContext5> dc;
     Microsoft::WRL::ComPtr<ID2D1Bitmap1> target_bitmap;
@@ -32,6 +33,7 @@ struct WindowRenderTarget {
         target_bitmap.Reset();
         swap_chain.Reset();
         dc.Reset();
+        hwnd = nullptr;
         pixel_width = 0;
         pixel_height = 0;
     }
@@ -68,6 +70,10 @@ public:
     bool create_window_target(HWND hwnd, uint32_t px_w, uint32_t px_h, float dpi, WindowRenderTarget& out);
     bool resize_window_target(WindowRenderTarget& target, uint32_t px_w, uint32_t px_h, float dpi);
     HRESULT present(WindowRenderTarget& target, bool vsync = false);
+
+    // Apply monitor-calibrated DirectWrite rendering parameters (ClearType for opaque windows,
+    // high-contrast crisp grayscale for per-pixel-alpha layered popups).
+    void apply_crisp_text_params(ID2D1DeviceContext5* dc, HWND hwnd, float dpi, bool opaque_target) const;
 
     // Cached O(1) DirectWrite text format lookup (zero COM churn per paint frame).
     Microsoft::WRL::ComPtr<IDWriteTextFormat> create_text_format(

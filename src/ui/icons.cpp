@@ -3,6 +3,7 @@
 #include <shlwapi.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <string>
 #include <string_view>
@@ -105,7 +106,7 @@ std::string build_svg_xml(IconId id, const std::string& hex) {
     }
 
     return "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" "
-           "stroke=\"" + hex + "\" stroke-width=\"1.55\" stroke-linecap=\"round\" stroke-linejoin=\"round\">" +
+           "stroke=\"" + hex + "\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\">" +
            body + "</svg>";
 }
 
@@ -136,14 +137,25 @@ void IconRenderer::draw_icon(
         cache_.emplace(key, svg);
     }
 
-    const float dst_w = dst_rect.right - dst_rect.left;
-    const float dst_h = dst_rect.bottom - dst_rect.top;
-    if (dst_w <= 0.0f || dst_h <= 0.0f) return;
+    const float raw_w = dst_rect.right - dst_rect.left;
+    const float raw_h = dst_rect.bottom - dst_rect.top;
+    if (raw_w <= 0.0f || raw_h <= 0.0f) return;
+
+    // Snap icon origin and pixel dimensions to exact physical device pixels so thin SVG strokes
+    // do not straddle half-pixel boundaries and look fuzzy on 100%-125% DPI displays.
+    FLOAT dpi_x = 96.0f, dpi_y = 96.0f;
+    dc->GetDpi(&dpi_x, &dpi_y);
+    const float sx = std::max(1.0f, dpi_x / 96.0f);
+    const float sy = std::max(1.0f, dpi_y / 96.0f);
+    const float snap_left = std::round(dst_rect.left * sx) / sx;
+    const float snap_top = std::round(dst_rect.top * sy) / sy;
+    const float snap_w = std::max(1.0f, std::round(raw_w * sx)) / sx;
+    const float snap_h = std::max(1.0f, std::round(raw_h * sy)) / sy;
 
     D2D1_MATRIX_3X2_F prev_xf{};
     dc->GetTransform(&prev_xf);
-    const D2D1_MATRIX_3X2_F scale_xf = D2D1::Matrix3x2F::Scale(dst_w / view_dim, dst_h / view_dim);
-    const D2D1_MATRIX_3X2_F trans_xf = D2D1::Matrix3x2F::Translation(dst_rect.left, dst_rect.top);
+    const D2D1_MATRIX_3X2_F scale_xf = D2D1::Matrix3x2F::Scale(snap_w / view_dim, snap_h / view_dim);
+    const D2D1_MATRIX_3X2_F trans_xf = D2D1::Matrix3x2F::Translation(snap_left, snap_top);
     dc->SetTransform(scale_xf * trans_xf * prev_xf);
     dc->DrawSvgDocument(svg.Get());
     dc->SetTransform(prev_xf);

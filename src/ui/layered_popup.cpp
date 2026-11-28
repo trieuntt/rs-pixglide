@@ -96,7 +96,7 @@ bool LayeredSurface::render_to_hwnd(
 
     dc_->SetTarget(target_.Get());
     dc_->SetDpi(dpi, dpi);
-    dc_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    rc.apply_crisp_text_params(dc_.Get(), hwnd, dpi, /*opaque_target=*/false);
 
     dc_->BeginDraw();
     dc_->Clear(D2D1::ColorF(0, 0, 0, 0));
