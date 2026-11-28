@@ -1,0 +1,263 @@
+#include "ui/render_context.hpp"
+
+#include <algorithm>
+#include <cstring>
+
+using Microsoft::WRL::ComPtr;
+
+namespace viewra::ui {
+
+bool RenderContext::initialize() {
+    if (!d2d_factory_) {
+        D2D1_FACTORY_OPTIONS opts{};
+        if (FAILED(::D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory6), &opts, &d2d_factory_))) {
+            return false;
+        }
+    }
+    if (!dwrite_factory_) {
+        if (FAILED(::DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory3), &dwrite_factory_))) {
+            return false;
+        }
+        // Check if "Segoe UI Variable Text" exists (Win11), else fall back cleanly to "Segoe UI" (Win10)
+        ComPtr<IDWriteFontCollection> coll;
+        if (SUCCEEDED(dwrite_factory_->GetSystemFontCollection(&coll)) && coll) {
+            UINT32 idx = 0;
+            BOOL exists = FALSE;
+            if (SUCCEEDED(coll->FindFamilyName(L"Segoe UI Variable Text", &idx, &exists)) && exists) {
+                font_family_ = L"Segoe UI Variable Text";
+            } else {
+                font_family_ = L"Segoe UI";
+            }
+        }
+    }
+    return recreate_device();
+}
+
+bool RenderContext::recreate_device() {
+    d2d_device_.Reset();
+    dxgi_device_.Reset();
+    d3d_context_.Reset();
+    d3d_device_.Reset();
+
+    const UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+    const D3D_FEATURE_LEVEL levels[] = {
+        D3D_FEATURE_LEVEL_11_1,
+        D3D_FEATURE_LEVEL_11_0,
+        D3D_FEATURE_LEVEL_10_1,
+        D3D_FEATURE_LEVEL_10_0,
+    };
+
+    HRESULT hr = ::D3D11CreateDevice(
+        nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags,
+        levels, ARRAYSIZE(levels), D3D11_SDK_VERSION,
+        &d3d_device_, nullptr, &d3d_context_);
+    if (FAILED(hr)) {
+        hr = ::D3D11CreateDevice(
+            nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags,
+            levels, ARRAYSIZE(levels), D3D11_SDK_VERSION,
+            &d3d_device_, nullptr, &d3d_context_);
+        if (FAILED(hr)) return false;
+    }
+
+    if (FAILED(d3d_device_.As(&dxgi_device_))) return false;
+    if (FAILED(d2d_factory_->CreateDevice(dxgi_device_.Get(), &d2d_device_))) return false;
+    return true;
+}
+
+bool RenderContext::bind_backbuffer(WindowRenderTarget& target) {
+    ComPtr<IDXGISurface> surface;
+    if (FAILED(target.swap_chain->GetBuffer(0, IID_PPV_ARGS(&surface)))) return false;
+
+    D2D1_BITMAP_PROPERTIES1 props = D2D1::BitmapProperties1(
+        D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+        target.dpi,
+        target.dpi);
+
+    if (FAILED(target.dc->CreateBitmapFromDxgiSurface(surface.Get(), &props, &target.target_bitmap))) {
+        return false;
+    }
+    target.dc->SetTarget(target.target_bitmap.Get());
+    target.dc->SetDpi(target.dpi, target.dpi);
+    target.dc->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    return true;
+}
+
+bool RenderContext::create_window_target(
+    HWND hwnd,
+    uint32_t px_w,
+    uint32_t px_h,
+    float dpi,
+    WindowRenderTarget& out
+) {
+    out.reset();
+    if (!valid() || !hwnd) return false;
+
+    ComPtr<IDXGIAdapter> adapter;
+    ComPtr<IDXGIFactory2> factory;
+    if (FAILED(dxgi_device_->GetAdapter(&adapter)) || FAILED(adapter->GetParent(IID_PPV_ARGS(&factory)))) {
+        return false;
+    }
+
+    const uint32_t safe_w = std::max<uint32_t>(1, px_w);
+    const uint32_t safe_h = std::max<uint32_t>(1, px_h);
+
+    DXGI_SWAP_CHAIN_DESC1 desc{};
+    desc.Width = safe_w;
+    desc.Height = safe_h;
+    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    desc.BufferCount = 2;
+    desc.Scaling = DXGI_SCALING_NONE;
+    desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+    desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+
+    HRESULT hr = factory->CreateSwapChainForHwnd(d3d_device_.Get(), hwnd, &desc, nullptr, nullptr, &out.swap_chain);
+    if (FAILED(hr)) {
+        // Fallback for older drivers / remote desktop
+        desc.Scaling = DXGI_SCALING_STRETCH;
+        desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+        hr = factory->CreateSwapChainForHwnd(d3d_device_.Get(), hwnd, &desc, nullptr, nullptr, &out.swap_chain);
+        if (FAILED(hr)) return false;
+    }
+    factory->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
+
+    if (FAILED(d2d_device_->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &out.dc))) {
+        out.reset();
+        return false;
+    }
+
+    out.pixel_width = safe_w;
+    out.pixel_height = safe_h;
+    out.dpi = std::max(96.0f, dpi);
+    if (!bind_backbuffer(out)) {
+        out.reset();
+        return false;
+    }
+    return true;
+}
+
+bool RenderContext::resize_window_target(
+    WindowRenderTarget& target,
+    uint32_t px_w,
+    uint32_t px_h,
+    float dpi
+) {
+    if (!target.swap_chain || !target.dc) return false;
+    const uint32_t safe_w = std::max<uint32_t>(1, px_w);
+    const uint32_t safe_h = std::max<uint32_t>(1, px_h);
+    const float safe_dpi = std::max(96.0f, dpi);
+
+    if (safe_w == target.pixel_width && safe_h == target.pixel_height && std::abs(safe_dpi - target.dpi) < 0.01f) {
+        return true;
+    }
+
+    target.dc->SetTarget(nullptr);
+    target.target_bitmap.Reset();
+
+    if (safe_w != target.pixel_width || safe_h != target.pixel_height) {
+        HRESULT hr = target.swap_chain->ResizeBuffers(0, safe_w, safe_h, DXGI_FORMAT_UNKNOWN, 0);
+        if (FAILED(hr)) return false;
+        target.pixel_width = safe_w;
+        target.pixel_height = safe_h;
+    }
+    target.dpi = safe_dpi;
+    return bind_backbuffer(target);
+}
+
+HRESULT RenderContext::present(WindowRenderTarget& target, bool vsync) {
+    if (!target.swap_chain) return E_FAIL;
+    return target.swap_chain->Present(vsync ? 1 : 0, 0);
+}
+
+ComPtr<IDWriteTextFormat> RenderContext::create_text_format(
+    float size_dip,
+    DWRITE_FONT_WEIGHT weight,
+    DWRITE_TEXT_ALIGNMENT text_align,
+    DWRITE_PARAGRAPH_ALIGNMENT para_align
+) const {
+    ComPtr<IDWriteTextFormat> fmt;
+    if (!dwrite_factory_) return fmt;
+    if (SUCCEEDED(dwrite_factory_->CreateTextFormat(
+            font_family_.c_str(),
+            nullptr,
+            weight,
+            DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL,
+            size_dip,
+            L"",
+            &fmt))) {
+        fmt->SetTextAlignment(text_align);
+        fmt->SetParagraphAlignment(para_align);
+    }
+    return fmt;
+}
+
+ComPtr<IDWriteTextLayout> RenderContext::create_text_layout(
+    std::wstring_view text,
+    IDWriteTextFormat* fmt,
+    float max_w,
+    float max_h
+) const {
+    ComPtr<IDWriteTextLayout> layout;
+    if (!dwrite_factory_ || !fmt) return layout;
+    dwrite_factory_->CreateTextLayout(
+        text.data(), static_cast<UINT32>(text.size()), fmt,
+        std::max(1.0f, max_w), std::max(1.0f, max_h), &layout);
+    return layout;
+}
+
+ComPtr<ID2D1Bitmap1> RenderContext::upload_bitmap(
+    ID2D1DeviceContext5* dc,
+    const ImageBuffer& buf
+) const {
+    ComPtr<ID2D1Bitmap1> bmp;
+    if (!dc || buf.empty()) return bmp;
+    D2D1_BITMAP_PROPERTIES1 props = D2D1::BitmapProperties1(
+        D2D1_BITMAP_OPTIONS_NONE,
+        D2D1::PixelFormat(
+            DXGI_FORMAT_B8G8R8A8_UNORM,
+            buf.has_alpha ? D2D1_ALPHA_MODE_PREMULTIPLIED : D2D1_ALPHA_MODE_IGNORE),
+        96.0f, 96.0f);
+    dc->CreateBitmap(
+        D2D1::SizeU(static_cast<UINT32>(buf.width), static_cast<UINT32>(buf.height)),
+        buf.pixels.data(),
+        static_cast<UINT32>(buf.stride),
+        &props,
+        &bmp);
+    return bmp;
+}
+
+ImageBuffer RenderContext::readback_bitmap(
+    ID2D1DeviceContext5* dc,
+    ID2D1Bitmap1* bmp,
+    bool has_alpha
+) const {
+    if (!dc || !bmp) return {};
+    const auto sz = bmp->GetPixelSize();
+    if (sz.width == 0 || sz.height == 0) return {};
+
+    D2D1_BITMAP_PROPERTIES1 stage_props = D2D1::BitmapProperties1(
+        D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+        bmp->GetPixelFormat(),
+        96.0f, 96.0f);
+    ComPtr<ID2D1Bitmap1> stage;
+    if (FAILED(dc->CreateBitmap(sz, nullptr, 0, &stage_props, &stage))) return {};
+    if (FAILED(stage->CopyFromBitmap(nullptr, bmp, nullptr))) return {};
+
+    D2D1_MAPPED_RECT mapped{};
+    if (FAILED(stage->Map(D2D1_MAP_OPTIONS_READ, &mapped))) return {};
+
+    ImageBuffer out = ImageBuffer::allocate(static_cast<int>(sz.width), static_cast<int>(sz.height), has_alpha);
+    for (uint32_t y = 0; y < sz.height; ++y) {
+        std::memcpy(
+            out.pixels.data() + static_cast<size_t>(y) * out.stride,
+            mapped.bits + static_cast<size_t>(y) * mapped.pitch,
+            static_cast<size_t>(out.stride));
+    }
+    stage->Unmap();
+    return out;
+}
+
+} // namespace viewra::ui
