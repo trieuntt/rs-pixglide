@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -51,8 +52,90 @@ void show_disabled_apply_tooltip(
 }
 
 // ============================================================================
-// 1. ResizeDialog (3 themed native Win32 EDIT controls + 6 preset chips)
+// 1. ResizeDialog (3 pure Direct2D Fluent numeric inputs + 6 preset chips)
 // ============================================================================
+
+constexpr UINT_PTR kTimerResizeCaret = 1;
+
+void copy_text_to_clipboard(HWND hwnd, const std::wstring& s) {
+    if (s.empty() || !::OpenClipboard(hwnd)) return;
+    ::EmptyClipboard();
+    const size_t bytes = (s.size() + 1) * sizeof(wchar_t);
+    HGLOBAL mem = ::GlobalAlloc(GMEM_MOVEABLE, bytes);
+    if (mem) {
+        if (void* ptr = ::GlobalLock(mem)) {
+            std::memcpy(ptr, s.c_str(), bytes);
+            ::GlobalUnlock(mem);
+            if (!::SetClipboardData(CF_UNICODETEXT, mem)) {
+                ::GlobalFree(mem);
+            }
+        } else {
+            ::GlobalFree(mem);
+        }
+    }
+    ::CloseClipboard();
+}
+
+std::wstring paste_digits_from_clipboard(HWND hwnd) {
+    std::wstring out;
+    if (!::OpenClipboard(hwnd)) return out;
+    HANDLE h = ::GetClipboardData(CF_UNICODETEXT);
+    if (h) {
+        if (const wchar_t* src = static_cast<const wchar_t*>(::GlobalLock(h))) {
+            for (size_t i = 0; src[i] != L'\0' && out.size() < 6; ++i) {
+                if (src[i] >= L'0' && src[i] <= L'9') out.push_back(src[i]);
+            }
+            ::GlobalUnlock(h);
+        }
+    }
+    ::CloseClipboard();
+    return out;
+}
+
+struct NumericField {
+    std::wstring text;
+    uint32_t anchor = 0;
+    uint32_t caret = 0;
+
+    void set_text(std::wstring s, bool select_all = false) {
+        text = std::move(s);
+        const uint32_t n = static_cast<uint32_t>(text.size());
+        anchor = select_all ? 0u : n;
+        caret = n;
+    }
+
+    void select_all() {
+        anchor = 0;
+        caret = static_cast<uint32_t>(text.size());
+    }
+
+    bool has_selection() const noexcept { return anchor != caret; }
+    uint32_t sel_lo() const noexcept { return std::min(anchor, caret); }
+    uint32_t sel_hi() const noexcept { return std::max(anchor, caret); }
+
+    std::wstring selected_text() const {
+        const uint32_t lo = std::min<uint32_t>(sel_lo(), static_cast<uint32_t>(text.size()));
+        const uint32_t hi = std::min<uint32_t>(sel_hi(), static_cast<uint32_t>(text.size()));
+        return text.substr(lo, hi - lo);
+    }
+
+    bool replace_selection(std::wstring_view ins, size_t max_len = 5) {
+        const uint32_t lo = std::min<uint32_t>(sel_lo(), static_cast<uint32_t>(text.size()));
+        const uint32_t hi = std::min<uint32_t>(sel_hi(), static_cast<uint32_t>(text.size()));
+        const size_t base_len = text.size() - (hi - lo);
+        if (base_len >= max_len && !ins.empty()) return false;
+        const size_t take = std::min(ins.size(), max_len - base_len);
+        std::wstring next;
+        next.reserve(base_len + take);
+        next.append(text, 0, lo);
+        next.append(ins.substr(0, take));
+        next.append(text, hi, std::wstring::npos);
+        const bool changed = (next != text);
+        text = std::move(next);
+        anchor = caret = lo + static_cast<uint32_t>(take);
+        return changed;
+    }
+};
 
 struct ResizeState {
     RenderContext* rc = nullptr;
@@ -62,12 +145,11 @@ struct ResizeState {
     std::unique_ptr<FluentToolTip> tooltip;
     HWND hwnd = nullptr;
 
-    HWND edit_w = nullptr;
-    HWND edit_h = nullptr;
-    HWND edit_pct = nullptr;
-    HFONT edit_font = nullptr;
-    HBRUSH brush_bg = nullptr;
-    HBRUSH brush_focus = nullptr;
+    // 0 = Width, 1 = Height, 2 = Scale (%)
+    std::array<NumericField, 3> fields{};
+    int focused_field = 0;
+    int dragging_field = -1;
+    bool caret_visible = true;
 
     int orig_w = 1;
     int orig_h = 1;
@@ -78,13 +160,14 @@ struct ResizeState {
     bool lock_aspect = true;
     bool allow_overwrite = true;
     std::wstring disabled_reason;
-    bool updating_edits = false;
 
     static constexpr std::array<int, 6> kPresets = {25, 50, 75, 100, 150, 200};
     std::array<D2D1_RECT_F, 6> chip_rects{};
-    D2D1_RECT_F w_box{}, h_box{}, pct_box{}, lock_cb{};
+    std::array<D2D1_RECT_F, 3> field_rects{};
+    D2D1_RECT_F lock_cb{};
     D2D1_RECT_F btn_cancel{}, btn_save_as{}, btn_apply{};
 
+    int hover_field = -1;
     int hover_chip = -1;
     bool hover_lock = false;
     int hover_btn = -1; // 0=cancel, 1=save_as, 2=apply
@@ -94,22 +177,10 @@ struct ResizeState {
     EditSaveMode mode = EditSaveMode::Cancelled;
     bool done = false;
 
-    void rebuild_edit_brushes() {
-        if (brush_bg) { ::DeleteObject(brush_bg); brush_bg = nullptr; }
-        if (brush_focus) { ::DeleteObject(brush_focus); brush_focus = nullptr; }
-        const auto& p = theme_mgr->palette();
-        brush_bg = ::CreateSolidBrush(p.cr_input_bg);
-        brush_focus = ::CreateSolidBrush(p.cr_input_focus);
-    }
-
-    void rebuild_edit_font(float dpi) {
-        if (edit_font) { ::DeleteObject(edit_font); edit_font = nullptr; }
-        const float scale = std::max(1.0f, dpi / 96.0f);
-        edit_font = ::CreateFontW(
-            -static_cast<int>(std::lround(13.0f * scale)), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
-        for (HWND ed : {edit_w, edit_h, edit_pct}) {
-            if (ed && edit_font) ::SendMessageW(ed, WM_SETFONT, reinterpret_cast<WPARAM>(edit_font), TRUE);
+    void reset_caret_blink() {
+        caret_visible = true;
+        if (hwnd) {
+            ::SetTimer(hwnd, kTimerResizeCaret, 530, nullptr);
         }
     }
 
@@ -123,13 +194,13 @@ struct ResizeState {
         const float ir = card.right - 14.0f;
         float y = card.top + 12.0f;
 
-        w_box = {ix, y, ir, y + 30.0f};
+        field_rects[0] = {ix, y, ir, y + 30.0f};
         y += 38.0f;
-        h_box = {ix, y, ir, y + 30.0f};
+        field_rects[1] = {ix, y, ir, y + 30.0f};
         y += 38.0f;
         lock_cb = {lx, y, ir, y + 24.0f};
         y += 32.0f;
-        pct_box = {ix, y, ir, y + 30.0f};
+        field_rects[2] = {ix, y, ir, y + 30.0f};
         y += 38.0f;
 
         const float chip_gap = 6.0f;
@@ -145,92 +216,114 @@ struct ResizeState {
         btn_cancel = {btn_save_as.left - 8.0f - 74.0f, by, btn_save_as.left - 8.0f, by + 30.0f};
     }
 
-    void layout_native_edits() {
-        compute_layout_rects();
-        const float scale = (rt.dpi > 0.0f ? rt.dpi : 96.0f) / 96.0f;
-        auto place = [&](HWND ed, D2D1_RECT_F box) {
-            if (!ed) return;
-            int x = static_cast<int>(std::lround((box.left + 8.0f) * scale));
-            int y = static_cast<int>(std::lround((box.top + 5.0f) * scale));
-            int w = std::max(20, static_cast<int>(std::lround((box.right - box.left - 16.0f) * scale)));
-            int h = std::max(16, static_cast<int>(std::lround((box.bottom - box.top - 10.0f) * scale)));
-            ::MoveWindow(ed, x, y, w, h, TRUE);
-        };
-        place(edit_w, w_box);
-        place(edit_h, h_box);
-        place(edit_pct, pct_box);
-    }
-
-    void set_edit_int(HWND ed, int val) {
-        if (!ed) return;
-        std::wstring s = std::to_wstring(val);
-        wchar_t cur[32]{};
-        ::GetWindowTextW(ed, cur, 32);
-        if (s != cur) {
-            ::SetWindowTextW(ed, s.c_str());
-        }
-    }
-
-    int read_edit_int(HWND ed, int min_v, int max_v, int fallback) {
-        if (!ed) return fallback;
-        wchar_t cur[32]{};
-        ::GetWindowTextW(ed, cur, 32);
-        if (cur[0] == L'\0') return fallback;
+    int parse_field_int(int idx, int min_v, int max_v, int fallback) const {
+        const auto& s = fields[static_cast<size_t>(idx)].text;
+        if (s.empty()) return fallback;
         try {
-            return std::clamp(std::stoi(cur), min_v, max_v);
+            return std::clamp(std::stoi(s), min_v, max_v);
         } catch (...) {
             return fallback;
         }
     }
 
-    void sync_all_edits_clamped() {
-        updating_edits = true;
-        set_edit_int(edit_w, cur_w);
-        set_edit_int(edit_h, cur_h);
-        set_edit_int(edit_pct, cur_pct);
-        updating_edits = false;
+    void sync_all_fields_clamped(bool preserve_focus_selection = false) {
+        const auto sync_one = [&](int idx, int val) {
+            std::wstring s = std::to_wstring(val);
+            auto& f = fields[static_cast<size_t>(idx)];
+            if (f.text != s) {
+                f.set_text(std::move(s), preserve_focus_selection && idx == focused_field);
+            }
+        };
+        sync_one(0, cur_w);
+        sync_one(1, cur_h);
+        sync_one(2, cur_pct);
+    }
+
+    void focus_field(int idx, bool select_all) {
+        if (idx == focused_field) {
+            if (select_all && idx >= 0 && idx < 3) fields[static_cast<size_t>(idx)].select_all();
+            reset_caret_blink();
+            if (hwnd) ::InvalidateRect(hwnd, nullptr, FALSE);
+            return;
+        }
+        // Clamp previously edited field before leaving it
+        if (focused_field >= 0 && focused_field < 3) {
+            sync_all_fields_clamped();
+        }
+        focused_field = idx;
+        if (focused_field >= 0 && focused_field < 3) {
+            if (select_all) fields[static_cast<size_t>(focused_field)].select_all();
+            reset_caret_blink();
+        }
+        if (hwnd) ::InvalidateRect(hwnd, nullptr, FALSE);
     }
 
     void on_width_edited() {
-        if (updating_edits) return;
-        updating_edits = true;
-        cur_w = read_edit_int(edit_w, 1, 16384, cur_w);
+        if (fields[0].text.empty()) {
+            if (hwnd) ::InvalidateRect(hwnd, nullptr, FALSE);
+            return;
+        }
+        cur_w = parse_field_int(0, 1, 16384, cur_w);
         if (lock_aspect) {
             cur_h = std::clamp(static_cast<int>(std::lround(cur_w / aspect)), 1, 16384);
-            set_edit_int(edit_h, cur_h);
+            fields[1].set_text(std::to_wstring(cur_h));
         }
         cur_pct = std::clamp(static_cast<int>(std::lround((static_cast<double>(cur_w) / orig_w) * 100.0)), 1, 1000);
-        set_edit_int(edit_pct, cur_pct);
-        updating_edits = false;
+        fields[2].set_text(std::to_wstring(cur_pct));
         if (hwnd) ::InvalidateRect(hwnd, nullptr, FALSE);
     }
 
     void on_height_edited() {
-        if (updating_edits) return;
-        updating_edits = true;
-        cur_h = read_edit_int(edit_h, 1, 16384, cur_h);
+        if (fields[1].text.empty()) {
+            if (hwnd) ::InvalidateRect(hwnd, nullptr, FALSE);
+            return;
+        }
+        cur_h = parse_field_int(1, 1, 16384, cur_h);
         if (lock_aspect) {
             cur_w = std::clamp(static_cast<int>(std::lround(cur_h * aspect)), 1, 16384);
-            set_edit_int(edit_w, cur_w);
+            fields[0].set_text(std::to_wstring(cur_w));
         }
         cur_pct = std::clamp(static_cast<int>(std::lround((static_cast<double>(cur_h) / orig_h) * 100.0)), 1, 1000);
-        set_edit_int(edit_pct, cur_pct);
-        updating_edits = false;
+        fields[2].set_text(std::to_wstring(cur_pct));
         if (hwnd) ::InvalidateRect(hwnd, nullptr, FALSE);
     }
 
     void on_pct_edited(int forced_pct = -1) {
-        if (updating_edits) return;
-        updating_edits = true;
-        cur_pct = (forced_pct > 0) ? std::clamp(forced_pct, 1, 1000) : read_edit_int(edit_pct, 1, 1000, cur_pct);
-        if (forced_pct > 0) set_edit_int(edit_pct, cur_pct);
+        if (forced_pct <= 0 && fields[2].text.empty()) {
+            if (hwnd) ::InvalidateRect(hwnd, nullptr, FALSE);
+            return;
+        }
+        cur_pct = (forced_pct > 0) ? std::clamp(forced_pct, 1, 1000) : parse_field_int(2, 1, 1000, cur_pct);
+        if (forced_pct > 0) {
+            fields[2].set_text(std::to_wstring(cur_pct), focused_field == 2);
+        }
         double factor = static_cast<double>(cur_pct) / 100.0;
         cur_w = std::clamp(static_cast<int>(std::lround(orig_w * factor)), 1, 16384);
         cur_h = std::clamp(static_cast<int>(std::lround(orig_h * factor)), 1, 16384);
-        set_edit_int(edit_w, cur_w);
-        set_edit_int(edit_h, cur_h);
-        updating_edits = false;
+        fields[0].set_text(std::to_wstring(cur_w));
+        fields[1].set_text(std::to_wstring(cur_h));
         if (hwnd) ::InvalidateRect(hwnd, nullptr, FALSE);
+    }
+
+    void notify_active_field_changed() {
+        if (focused_field == 0) on_width_edited();
+        else if (focused_field == 1) on_height_edited();
+        else if (focused_field == 2) on_pct_edited();
+    }
+
+    uint32_t hit_test_field_caret(int idx, float x) const {
+        if (idx < 0 || idx >= 3 || !rc) return 0;
+        const auto& f = fields[static_cast<size_t>(idx)];
+        const auto& box = field_rects[static_cast<size_t>(idx)];
+        auto fmt = rc->create_text_format(13.0f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        const float text_left = box.left + 10.0f;
+        const float text_w = std::max(10.0f, (box.right - box.left) - 20.0f);
+        auto layout = rc->create_text_layout(f.text, fmt.Get(), text_w, box.bottom - box.top);
+        if (!layout) return static_cast<uint32_t>(f.text.size());
+        BOOL trailing = FALSE, inside = FALSE;
+        DWRITE_HIT_TEST_METRICS htm{};
+        layout->HitTestPoint(x - text_left, (box.bottom - box.top) * 0.5f, &trailing, &inside, &htm);
+        return std::min<uint32_t>(static_cast<uint32_t>(f.text.size()), htm.textPosition + (trailing ? htm.length : 0));
     }
 
     void recover_target() {
@@ -242,7 +335,6 @@ struct ResizeState {
             RECT cr{};
             ::GetClientRect(hwnd, &cr);
             rc->create_window_target(hwnd, cr.right, cr.bottom, static_cast<float>(::GetDpiForWindow(hwnd)), rt);
-            layout_native_edits();
             ::InvalidateRect(hwnd, nullptr, FALSE);
         }
     }
@@ -260,9 +352,16 @@ struct ResizeState {
         rt.dc->BeginDraw();
         rt.dc->Clear(p.surface_panel);
 
-        ComPtr<ID2D1SolidColorBrush> sec_b;
+        ComPtr<ID2D1SolidColorBrush> sec_b, pri_b, acc_b, sel_b;
         rt.dc->CreateSolidColorBrush(p.text_secondary, &sec_b);
+        rt.dc->CreateSolidColorBrush(p.text_primary, &pri_b);
+        rt.dc->CreateSolidColorBrush(p.accent, &acc_b);
+        D2D1_COLOR_F sel_col = p.accent;
+        sel_col.a = p.is_dark ? 0.38f : 0.24f;
+        rt.dc->CreateSolidColorBrush(sel_col, &sel_b);
+
         auto lbl_fmt = rc->create_text_format(12.0f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        auto val_fmt = rc->create_text_format(13.0f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
 
         std::wstring meta = L"Original size: " + std::to_wstring(orig_w) + L" × " + std::to_wstring(orig_h) + L" px";
         rt.dc->DrawTextW(meta.c_str(), static_cast<UINT32>(meta.size()), lbl_fmt.Get(),
@@ -273,23 +372,69 @@ struct ResizeState {
 
         const float lx = card.left + 14.0f;
         const float ix = lx + 92.0f;
-        HWND focus_hw = ::GetFocus();
+        const bool wnd_active = (::GetActiveWindow() == hwnd) || (::GetFocus() == hwnd);
 
-        auto draw_input_row = [&](const wchar_t* label, const D2D1_RECT_F& box, HWND ed) {
+        auto draw_input_row = [&](const wchar_t* label, int idx) {
+            const auto& box = field_rects[static_cast<size_t>(idx)];
+            const auto& f = fields[static_cast<size_t>(idx)];
+            const bool focused = (focused_field == idx);
+            const bool hovered = (hover_field == idx);
+
             rt.dc->DrawTextW(label, static_cast<UINT32>(wcslen(label)), lbl_fmt.Get(),
                              D2D1::RectF(lx, box.top, ix - 8.0f, box.bottom), sec_b.Get());
-            bool focused = (focus_hw == ed);
-            fluent::fill_rounded(rt.dc.Get(), box, 4.0f, focused ? p.input_focus : p.input_bg);
-            fluent::stroke_rounded(rt.dc.Get(), box, 4.0f, focused ? p.accent : p.border_strong, 1.0f);
+
+            const D2D1_COLOR_F bg = focused ? p.input_focus : (hovered ? p.surface_hover : p.input_bg);
+            fluent::fill_rounded(rt.dc.Get(), box, 4.0f, bg);
+            fluent::stroke_rounded(rt.dc.Get(), box, 4.0f, focused ? p.accent : p.border_strong, focused ? 1.5f : 1.0f);
+
+            const float text_left = box.left + 10.0f;
+            const float text_w = std::max(10.0f, (box.right - box.left) - 20.0f);
+            const float box_h = box.bottom - box.top;
+
+            rt.dc->PushAxisAlignedClip(D2D1::RectF(box.left + 2.0f, box.top + 2.0f, box.right - 2.0f, box.bottom - 2.0f),
+                                       D2D1_ANTIALIAS_MODE_ALIASED);
+
+            auto layout = rc->create_text_layout(f.text, val_fmt.Get(), text_w, box_h);
+            if (layout) {
+                if (focused && f.has_selection()) {
+                    const uint32_t s0 = f.sel_lo();
+                    const uint32_t s1 = f.sel_hi();
+                    UINT32 hit_count = 0;
+                    layout->HitTestTextRange(s0, s1 - s0, text_left, box.top, nullptr, 0, &hit_count);
+                    if (hit_count > 0) {
+                        std::vector<DWRITE_HIT_TEST_METRICS> htm(hit_count);
+                        if (SUCCEEDED(layout->HitTestTextRange(s0, s1 - s0, text_left, box.top, htm.data(), hit_count, &hit_count))) {
+                            for (const auto& m : htm) {
+                                fluent::fill_rounded(rt.dc.Get(),
+                                                     D2D1::RectF(m.left, m.top + 1.0f, m.left + m.width, m.top + m.height - 1.0f),
+                                                     2.0f, sel_col);
+                            }
+                        }
+                    }
+                }
+                rt.dc->DrawTextLayout(D2D1::Point2F(text_left, box.top), layout.Get(), pri_b.Get());
+
+                if (focused && wnd_active && caret_visible) {
+                    FLOAT cx = 0.0f, cy = 0.0f;
+                    DWRITE_HIT_TEST_METRICS cm{};
+                    const uint32_t pos = std::min<uint32_t>(f.caret, static_cast<uint32_t>(f.text.size()));
+                    layout->HitTestTextPosition(pos, FALSE, &cx, &cy, &cm);
+                    const float caret_x = std::clamp(text_left + cx, text_left, box.right - 6.0f);
+                    const float caret_top = box.top + 6.0f;
+                    const float caret_bot = box.bottom - 6.0f;
+                    rt.dc->DrawLine({caret_x, caret_top}, {caret_x, caret_bot}, pri_b.Get(), 1.5f);
+                }
+            }
+            rt.dc->PopAxisAlignedClip();
         };
 
-        draw_input_row(L"Width (px)", w_box, edit_w);
-        draw_input_row(L"Height (px)", h_box, edit_h);
+        draw_input_row(L"Width (px)", 0);
+        draw_input_row(L"Height (px)", 1);
 
         fluent::draw_checkbox(rt.dc.Get(), *rc, icons, lock_cb, L"Lock aspect ratio",
                               {.hovered = hover_lock, .checked = lock_aspect}, p);
 
-        draw_input_row(L"Scale (%)", pct_box, edit_pct);
+        draw_input_row(L"Scale (%)", 2);
 
         for (int i = 0; i < 6; ++i) {
             std::wstring txt = std::to_wstring(kPresets[i]) + L"%";
@@ -328,6 +473,24 @@ LRESULT CALLBACK resize_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 return TRUE;
             }
             break;
+        case WM_CAPTURECHANGED:
+        case WM_CANCELMODE:
+            if (st->dragging_field != -1) {
+                st->dragging_field = -1;
+                ::InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
+        case WM_TIMER:
+            if (wp == kTimerResizeCaret) {
+                st->caret_visible = !st->caret_visible;
+                ::InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+            break;
+        case WM_ACTIVATE:
+            st->caret_visible = (LOWORD(wp) != WA_INACTIVE);
+            ::InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
         case WM_PAINT: {
             PAINTSTRUCT ps{};
             ::BeginPaint(hwnd, &ps);
@@ -348,34 +511,7 @@ LRESULT CALLBACK resize_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (!st->rc->resize_window_target(st->rt, cr.right, cr.bottom, new_dpi)) {
                 st->recover_target();
             } else {
-                st->rebuild_edit_font(new_dpi);
-                st->layout_native_edits();
                 ::InvalidateRect(hwnd, nullptr, FALSE);
-            }
-            return 0;
-        }
-        case WM_CTLCOLOREDIT: {
-            HDC hdc = reinterpret_cast<HDC>(wp);
-            HWND ed = reinterpret_cast<HWND>(lp);
-            const auto& p = st->theme_mgr->palette();
-            const bool focused = (::GetFocus() == ed);
-            ::SetTextColor(hdc, p.cr_text_primary);
-            ::SetBkColor(hdc, focused ? p.cr_input_focus : p.cr_input_bg);
-            return reinterpret_cast<LRESULT>(focused ? st->brush_focus : st->brush_bg);
-        }
-        case WM_COMMAND: {
-            if (HIWORD(wp) == EN_CHANGE) {
-                HWND ed = reinterpret_cast<HWND>(lp);
-                if (ed == st->edit_w) st->on_width_edited();
-                else if (ed == st->edit_h) st->on_height_edited();
-                else if (ed == st->edit_pct) st->on_pct_edited();
-            } else if (HIWORD(wp) == EN_SETFOCUS) {
-                ::InvalidateRect(hwnd, nullptr, FALSE);
-                ::InvalidateRect(reinterpret_cast<HWND>(lp), nullptr, TRUE);
-            } else if (HIWORD(wp) == EN_KILLFOCUS) {
-                st->sync_all_edits_clamped();
-                ::InvalidateRect(hwnd, nullptr, FALSE);
-                ::InvalidateRect(reinterpret_cast<HWND>(lp), nullptr, TRUE);
             }
             return 0;
         }
@@ -387,6 +523,24 @@ LRESULT CALLBACK resize_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             float x = static_cast<float>(GET_X_LPARAM(lp)) / scale;
             float y = static_cast<float>(GET_Y_LPARAM(lp)) / scale;
+
+            if (st->dragging_field >= 0 && st->dragging_field < 3) {
+                auto& f = st->fields[static_cast<size_t>(st->dragging_field)];
+                uint32_t next_caret = st->hit_test_field_caret(st->dragging_field, x);
+                if (next_caret != f.caret) {
+                    f.caret = next_caret;
+                    st->reset_caret_blink();
+                    ::InvalidateRect(hwnd, nullptr, FALSE);
+                }
+                st->cursor = IDC_IBEAM;
+                ::SetCursor(::LoadCursorW(nullptr, IDC_IBEAM));
+                return 0;
+            }
+
+            int nf = -1;
+            for (int i = 0; i < 3; ++i) {
+                if (rect_contains(st->field_rects[static_cast<size_t>(i)], x, y)) { nf = i; break; }
+            }
             int nc = -1;
             for (int i = 0; i < 6; ++i) { if (rect_contains(st->chip_rects[i], x, y)) { nc = i; break; } }
             bool nl = rect_contains(st->lock_cb, x, y);
@@ -404,12 +558,11 @@ LRESULT CALLBACK resize_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 }
             }
 
-            if (nc != st->hover_chip || nl != st->hover_lock || nb != st->hover_btn) {
-                st->hover_chip = nc; st->hover_lock = nl; st->hover_btn = nb;
+            if (nf != st->hover_field || nc != st->hover_chip || nl != st->hover_lock || nb != st->hover_btn) {
+                st->hover_field = nf; st->hover_chip = nc; st->hover_lock = nl; st->hover_btn = nb;
                 ::InvalidateRect(hwnd, nullptr, FALSE);
             }
-            bool over_input = rect_contains(st->w_box, x, y) || rect_contains(st->h_box, x, y) || rect_contains(st->pct_box, x, y);
-            st->cursor = (nc >= 0 || nl || nb >= 0) ? IDC_HAND : (over_input ? IDC_IBEAM : IDC_ARROW);
+            st->cursor = (nc >= 0 || nl || nb >= 0) ? IDC_HAND : (nf >= 0 ? IDC_IBEAM : IDC_ARROW);
             ::SetCursor(::LoadCursorW(nullptr, st->cursor));
             return 0;
         }
@@ -419,34 +572,220 @@ LRESULT CALLBACK resize_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 st->hover_disabled_apply = false;
                 if (st->tooltip) st->tooltip->hide();
             }
-            if (st->hover_chip != -1 || st->hover_lock || st->hover_btn != -1) {
-                st->hover_chip = -1; st->hover_lock = false; st->hover_btn = -1;
+            if (st->hover_field != -1 || st->hover_chip != -1 || st->hover_lock || st->hover_btn != -1) {
+                st->hover_field = -1; st->hover_chip = -1; st->hover_lock = false; st->hover_btn = -1;
                 ::InvalidateRect(hwnd, nullptr, FALSE);
             }
             return 0;
+        case WM_LBUTTONDBLCLK: {
+            float x = static_cast<float>(GET_X_LPARAM(lp)) / scale;
+            float y = static_cast<float>(GET_Y_LPARAM(lp)) / scale;
+            for (int i = 0; i < 3; ++i) {
+                if (rect_contains(st->field_rects[static_cast<size_t>(i)], x, y)) {
+                    st->focus_field(i, /*select_all=*/true);
+                    return 0;
+                }
+            }
+            return 0;
+        }
         case WM_LBUTTONDOWN: {
             float x = static_cast<float>(GET_X_LPARAM(lp)) / scale;
             float y = static_cast<float>(GET_Y_LPARAM(lp)) / scale;
-            if (rect_contains(st->w_box, x, y) && st->edit_w) { ::SetFocus(st->edit_w); return 0; }
-            if (rect_contains(st->h_box, x, y) && st->edit_h) { ::SetFocus(st->edit_h); return 0; }
-            if (rect_contains(st->pct_box, x, y) && st->edit_pct) { ::SetFocus(st->edit_pct); return 0; }
+            ::SetFocus(hwnd);
+            for (int i = 0; i < 3; ++i) {
+                if (rect_contains(st->field_rects[static_cast<size_t>(i)], x, y)) {
+                    st->focus_field(i, /*select_all=*/false);
+                    auto& f = st->fields[static_cast<size_t>(i)];
+                    const uint32_t pos = st->hit_test_field_caret(i, x);
+                    if ((::GetKeyState(VK_SHIFT) & 0x8000) == 0) {
+                        f.anchor = pos;
+                    }
+                    f.caret = pos;
+                    st->dragging_field = i;
+                    st->reset_caret_blink();
+                    ::SetCapture(hwnd);
+                    ::InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
+            }
             return 0;
         }
         case WM_LBUTTONUP: {
+            if (st->dragging_field != -1) {
+                st->dragging_field = -1;
+                if (::GetCapture() == hwnd) ::ReleaseCapture();
+                return 0;
+            }
             float x = static_cast<float>(GET_X_LPARAM(lp)) / scale;
             float y = static_cast<float>(GET_Y_LPARAM(lp)) / scale;
             for (int i = 0; i < 6; ++i) {
-                if (rect_contains(st->chip_rects[i], x, y)) { st->on_pct_edited(ResizeState::kPresets[i]); return 0; }
+                if (rect_contains(st->chip_rects[i], x, y)) {
+                    st->on_pct_edited(ResizeState::kPresets[i]);
+                    return 0;
+                }
             }
             if (rect_contains(st->lock_cb, x, y)) {
+                st->sync_all_fields_clamped();
                 st->lock_aspect = !st->lock_aspect;
                 if (st->lock_aspect) st->on_width_edited();
                 else ::InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             }
             if (rect_contains(st->btn_cancel, x, y)) { st->mode = EditSaveMode::Cancelled; st->done = true; return 0; }
-            if (rect_contains(st->btn_save_as, x, y)) { st->mode = EditSaveMode::SaveAs; st->done = true; return 0; }
-            if (st->allow_overwrite && rect_contains(st->btn_apply, x, y)) { st->mode = EditSaveMode::Overwrite; st->done = true; return 0; }
+            if (rect_contains(st->btn_save_as, x, y)) { st->sync_all_fields_clamped(); st->mode = EditSaveMode::SaveAs; st->done = true; return 0; }
+            if (st->allow_overwrite && rect_contains(st->btn_apply, x, y)) { st->sync_all_fields_clamped(); st->mode = EditSaveMode::Overwrite; st->done = true; return 0; }
+            return 0;
+        }
+        case WM_CHAR: {
+            if (st->focused_field < 0 || st->focused_field >= 3) return 0;
+            const wchar_t ch = static_cast<wchar_t>(wp);
+            if (ch >= L'0' && ch <= L'9') {
+                auto& f = st->fields[static_cast<size_t>(st->focused_field)];
+                const size_t max_digits = (st->focused_field == 2) ? 4u : 5u;
+                wchar_t buf[2] = {ch, L'\0'};
+                if (f.replace_selection(std::wstring_view(buf, 1), max_digits)) {
+                    st->notify_active_field_changed();
+                }
+                st->reset_caret_blink();
+                ::InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
+        }
+        case WM_KEYDOWN: {
+            const bool ctrl = (::GetKeyState(VK_CONTROL) & 0x8000) != 0;
+            const bool shift = (::GetKeyState(VK_SHIFT) & 0x8000) != 0;
+
+            if (wp == VK_ESCAPE) {
+                st->mode = EditSaveMode::Cancelled;
+                st->done = true;
+                return 0;
+            }
+            if (wp == VK_RETURN) {
+                st->sync_all_fields_clamped();
+                st->mode = st->allow_overwrite ? EditSaveMode::Overwrite : EditSaveMode::SaveAs;
+                st->done = true;
+                return 0;
+            }
+            if (wp == VK_TAB) {
+                int next = (st->focused_field < 0) ? 0 : ((st->focused_field + (shift ? 2 : 1)) % 3);
+                st->focus_field(next, /*select_all=*/true);
+                return 0;
+            }
+            if (st->focused_field < 0 || st->focused_field >= 3) return 0;
+            auto& f = st->fields[static_cast<size_t>(st->focused_field)];
+            const uint32_t len = static_cast<uint32_t>(f.text.size());
+
+            if (ctrl) {
+                if (wp == 'A') {
+                    f.select_all();
+                    st->reset_caret_blink();
+                    ::InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
+                if (wp == 'C') {
+                    copy_text_to_clipboard(hwnd, f.has_selection() ? f.selected_text() : f.text);
+                    return 0;
+                }
+                if (wp == 'X') {
+                    if (f.has_selection()) {
+                        copy_text_to_clipboard(hwnd, f.selected_text());
+                        f.replace_selection(L"");
+                        st->notify_active_field_changed();
+                        st->reset_caret_blink();
+                        ::InvalidateRect(hwnd, nullptr, FALSE);
+                    }
+                    return 0;
+                }
+                if (wp == 'V') {
+                    std::wstring digits = paste_digits_from_clipboard(hwnd);
+                    if (!digits.empty()) {
+                        const size_t max_digits = (st->focused_field == 2) ? 4u : 5u;
+                        f.replace_selection(digits, max_digits);
+                        st->notify_active_field_changed();
+                        st->reset_caret_blink();
+                        ::InvalidateRect(hwnd, nullptr, FALSE);
+                    }
+                    return 0;
+                }
+                return 0;
+            }
+
+            if (wp == VK_BACK) {
+                if (f.has_selection()) {
+                    f.replace_selection(L"");
+                } else if (f.caret > 0) {
+                    f.text.erase(f.caret - 1, 1);
+                    f.anchor = --f.caret;
+                }
+                st->notify_active_field_changed();
+                st->reset_caret_blink();
+                ::InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+            if (wp == VK_DELETE) {
+                if (f.has_selection()) {
+                    f.replace_selection(L"");
+                } else if (f.caret < len) {
+                    f.text.erase(f.caret, 1);
+                }
+                st->notify_active_field_changed();
+                st->reset_caret_blink();
+                ::InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+            if (wp == VK_LEFT) {
+                if (!shift && f.has_selection()) {
+                    f.caret = f.anchor = f.sel_lo();
+                } else {
+                    if (f.caret > 0) --f.caret;
+                    if (!shift) f.anchor = f.caret;
+                }
+                st->reset_caret_blink();
+                ::InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+            if (wp == VK_RIGHT) {
+                if (!shift && f.has_selection()) {
+                    f.caret = f.anchor = f.sel_hi();
+                } else {
+                    if (f.caret < len) ++f.caret;
+                    if (!shift) f.anchor = f.caret;
+                }
+                st->reset_caret_blink();
+                ::InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+            if (wp == VK_HOME) {
+                f.caret = 0;
+                if (!shift) f.anchor = 0;
+                st->reset_caret_blink();
+                ::InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+            if (wp == VK_END) {
+                f.caret = len;
+                if (!shift) f.anchor = len;
+                st->reset_caret_blink();
+                ::InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+            if (wp == VK_UP || wp == VK_DOWN) {
+                const int step = (wp == VK_UP) ? 1 : -1;
+                if (st->focused_field == 0) {
+                    st->cur_w = std::clamp(st->parse_field_int(0, 1, 16384, st->cur_w) + step, 1, 16384);
+                    f.set_text(std::to_wstring(st->cur_w));
+                    st->on_width_edited();
+                } else if (st->focused_field == 1) {
+                    st->cur_h = std::clamp(st->parse_field_int(1, 1, 16384, st->cur_h) + step, 1, 16384);
+                    f.set_text(std::to_wstring(st->cur_h));
+                    st->on_height_edited();
+                } else if (st->focused_field == 2) {
+                    const int np = std::clamp(st->parse_field_int(2, 1, 1000, st->cur_pct) + step, 1, 1000);
+                    st->on_pct_edited(np);
+                }
+                st->reset_caret_blink();
+                return 0;
+            }
             return 0;
         }
         case WM_CLOSE:
@@ -465,8 +804,8 @@ struct CropState {
     RenderContext* rc = nullptr;
     ThemeManager* theme_mgr = nullptr;
     WindowRenderTarget rt;
-    ImageBuffer preview_buf;
     ComPtr<ID2D1Bitmap1> preview_bmp;
+    std::function<ComPtr<ID2D1Bitmap1>()> rebuild_preview;
     std::unique_ptr<FluentToolTip> tooltip;
     HWND hwnd = nullptr;
 
@@ -596,7 +935,7 @@ struct CropState {
             RECT cr{};
             ::GetClientRect(hwnd, &cr);
             if (rc->create_window_target(hwnd, cr.right, cr.bottom, static_cast<float>(::GetDpiForWindow(hwnd)), rt)) {
-                preview_bmp = rc->upload_bitmap(rt.dc.Get(), preview_buf);
+                if (rebuild_preview) preview_bmp = rebuild_preview();
                 ::InvalidateRect(hwnd, nullptr, FALSE);
             }
         }
@@ -1013,8 +1352,8 @@ struct TransformState {
     RenderContext* rc = nullptr;
     ThemeManager* theme_mgr = nullptr;
     WindowRenderTarget rt;
-    ImageBuffer preview_buf;
     ComPtr<ID2D1Bitmap1> preview_bmp;
+    std::function<ComPtr<ID2D1Bitmap1>()> rebuild_preview;
     std::unique_ptr<FluentToolTip> tooltip;
     HWND hwnd = nullptr;
 
@@ -1050,7 +1389,7 @@ struct TransformState {
             RECT cr{};
             ::GetClientRect(hwnd, &cr);
             if (rc->create_window_target(hwnd, cr.right, cr.bottom, static_cast<float>(::GetDpiForWindow(hwnd)), rt)) {
-                preview_bmp = rc->upload_bitmap(rt.dc.Get(), preview_buf);
+                if (rebuild_preview) preview_bmp = rebuild_preview();
                 ::InvalidateRect(hwnd, nullptr, FALSE);
             }
         }
@@ -1097,7 +1436,9 @@ struct TransformState {
             rt.dc->SetTransform(xf);
             D2D1_RECT_F dst{-static_cast<float>(orig_w) * 0.5f, -static_cast<float>(orig_h) * 0.5f,
                              static_cast<float>(orig_w) * 0.5f,  static_cast<float>(orig_h) * 0.5f};
-            rt.dc->DrawBitmap(preview_bmp.Get(), &dst, 1.0f, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
+            const D2D1_INTERPOLATION_MODE interp =
+                dragging_slider ? D2D1_INTERPOLATION_MODE_LINEAR : D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC;
+            rt.dc->DrawBitmap(preview_bmp.Get(), &dst, 1.0f, interp);
             rt.dc->SetTransform(D2D1::Matrix3x2F::Identity());
             rt.dc->PopAxisAlignedClip();
         }
@@ -1410,15 +1751,6 @@ LRESULT CALLBACK transform_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     return ::DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-ImageBuffer build_preview_buffer(const ImageBuffer& src) {
-    if (src.width <= 2560 && src.height <= 2560) return src;
-    const double scale = 2560.0 / static_cast<double>(std::max(src.width, src.height));
-    return resize_buffer_lanczos3(
-        src,
-        std::max(1, static_cast<int>(std::lround(src.width * scale))),
-        std::max(1, static_cast<int>(std::lround(src.height * scale))));
-}
-
 } // namespace
 
 ResizeDialogResult show_resize_dialog(
@@ -1434,6 +1766,7 @@ ResizeDialogResult show_resize_dialog(
     if (!reg) {
         WNDCLASSEXW wc{};
         wc.cbSize = sizeof(wc);
+        wc.style = CS_DBLCLKS;
         wc.lpfnWndProc = &resize_wnd_proc;
         wc.hInstance = ::GetModuleHandleW(nullptr);
         wc.hCursor = ::LoadCursorW(nullptr, IDC_ARROW);
@@ -1452,9 +1785,13 @@ ResizeDialogResult show_resize_dialog(
     st.aspect = static_cast<double>(st.orig_w) / static_cast<double>(st.orig_h);
     st.cur_w = st.orig_w;
     st.cur_h = st.orig_h;
+    st.cur_pct = 100;
     st.allow_overwrite = allow_overwrite;
     st.disabled_reason = std::wstring(overwrite_disabled_reason);
-    st.rebuild_edit_brushes();
+    st.fields[0].set_text(std::to_wstring(st.orig_w), /*select_all=*/true);
+    st.fields[1].set_text(std::to_wstring(st.orig_h), false);
+    st.fields[2].set_text(L"100", false);
+    st.focused_field = 0;
 
     const float dpi = static_cast<float>(owner ? ::GetDpiForWindow(owner) : 96u);
     const float scale = dpi / 96.0f;
@@ -1467,21 +1804,13 @@ ResizeDialogResult show_resize_dialog(
         CW_USEDEFAULT, CW_USEDEFAULT, wr.right - wr.left, wr.bottom - wr.top,
         owner, nullptr, ::GetModuleHandleW(nullptr), nullptr);
     if (!st.hwnd) {
-        if (st.brush_bg) ::DeleteObject(st.brush_bg);
-        if (st.brush_focus) ::DeleteObject(st.brush_focus);
         return {};
     }
 
     ::SetWindowLongPtrW(st.hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&st));
     theme_mgr.apply_window_titlebar(st.hwnd);
     theme_mgr.add_listener(&st, [&](const ThemePalette&) {
-        st.rebuild_edit_brushes();
-        if (st.hwnd) {
-            ::InvalidateRect(st.hwnd, nullptr, FALSE);
-            for (HWND ed : {st.edit_w, st.edit_h, st.edit_pct}) {
-                if (ed) ::InvalidateRect(ed, nullptr, TRUE);
-            }
-        }
+        if (st.hwnd) ::InvalidateRect(st.hwnd, nullptr, FALSE);
     });
     center_dialog(st.hwnd, owner, wr.right - wr.left, wr.bottom - wr.top);
 
@@ -1489,52 +1818,15 @@ ResizeDialogResult show_resize_dialog(
     ::GetClientRect(st.hwnd, &cr);
     rc.create_window_target(st.hwnd, cr.right, cr.bottom, dpi, st.rt);
 
-    auto make_edit = [&](int initial) {
-        return ::CreateWindowExW(
-            0, L"EDIT", std::to_wstring(initial).c_str(),
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_NUMBER | ES_AUTOHSCROLL,
-            0, 0, 80, 20, st.hwnd, nullptr, ::GetModuleHandleW(nullptr), nullptr);
-    };
-    st.edit_w = make_edit(st.orig_w);
-    st.edit_h = make_edit(st.orig_h);
-    st.edit_pct = make_edit(100);
-    st.rebuild_edit_font(dpi);
-    st.layout_native_edits();
-
     if (owner && ::IsWindow(owner)) ::EnableWindow(owner, FALSE);
+    st.reset_caret_blink();
     st.paint();
     ::ShowWindow(st.hwnd, SW_SHOW);
-    ::SetFocus(st.edit_w);
-    ::SendMessageW(st.edit_w, EM_SETSEL, 0, -1);
+    ::SetFocus(st.hwnd);
 
     MSG msg{};
     BOOL gm = 0;
     while (!st.done && (gm = ::GetMessageW(&msg, nullptr, 0, 0)) > 0) {
-        if (msg.message == WM_KEYDOWN && (msg.hwnd == st.hwnd || ::IsChild(st.hwnd, msg.hwnd))) {
-            if (msg.wParam == VK_ESCAPE) { st.mode = EditSaveMode::Cancelled; st.done = true; break; }
-            if (msg.wParam == VK_RETURN) {
-                st.mode = st.allow_overwrite ? EditSaveMode::Overwrite : EditSaveMode::SaveAs;
-                st.done = true;
-                break;
-            }
-            if (msg.wParam == VK_TAB) {
-                const bool shift = (::GetKeyState(VK_SHIFT) & 0x8000) != 0;
-                HWND f = ::GetFocus();
-                HWND next = st.edit_w;
-                if (!shift) {
-                    if (f == st.edit_w) next = st.edit_h;
-                    else if (f == st.edit_h) next = st.edit_pct;
-                    else next = st.edit_w;
-                } else {
-                    if (f == st.edit_w) next = st.edit_pct;
-                    else if (f == st.edit_pct) next = st.edit_h;
-                    else next = st.edit_w;
-                }
-                ::SetFocus(next);
-                ::SendMessageW(next, EM_SETSEL, 0, -1);
-                continue;
-            }
-        }
         ::TranslateMessage(&msg);
         ::DispatchMessageW(&msg);
     }
@@ -1542,7 +1834,8 @@ ResizeDialogResult show_resize_dialog(
         ::PostQuitMessage(static_cast<int>(msg.wParam));
     }
 
-    // Safe teardown order: unhook listeners, re-enable owner, detach GWLP_USERDATA, DestroyWindow BEFORE freeing GDI/D2D handles
+    // Safe teardown order: stop timer, unhook listeners, re-enable owner, detach GWLP_USERDATA, DestroyWindow BEFORE freeing D2D handles
+    ::KillTimer(st.hwnd, kTimerResizeCaret);
     theme_mgr.remove_listener(&st);
     theme_mgr.untrack_window(st.hwnd);
     if (st.tooltip) st.tooltip->hide();
@@ -1552,9 +1845,6 @@ ResizeDialogResult show_resize_dialog(
     st.tooltip.reset();
     st.icons.clear();
     st.rt.reset();
-    if (st.brush_bg) ::DeleteObject(st.brush_bg);
-    if (st.brush_focus) ::DeleteObject(st.brush_focus);
-    if (st.edit_font) ::DeleteObject(st.edit_font);
     if (owner && ::IsWindow(owner)) ::SetActiveWindow(owner);
 
     return {st.mode, st.cur_w, st.cur_h};
@@ -1564,7 +1854,10 @@ CropDialogResult show_crop_dialog(
     HWND owner,
     RenderContext& rc,
     ThemeManager& theme_mgr,
-    const ImageBuffer& source,
+    int orig_width,
+    int orig_height,
+    Microsoft::WRL::ComPtr<ID2D1Bitmap1> preview_bitmap,
+    std::function<Microsoft::WRL::ComPtr<ID2D1Bitmap1>()> rebuild_preview,
     bool allow_overwrite,
     std::wstring_view overwrite_disabled_reason
 ) {
@@ -1585,12 +1878,14 @@ CropDialogResult show_crop_dialog(
     st.rc = &rc;
     st.theme_mgr = &theme_mgr;
     st.tooltip = std::make_unique<FluentToolTip>(rc);
-    st.orig_w = std::max(1, source.width);
-    st.orig_h = std::max(1, source.height);
+    st.orig_w = std::max(1, orig_width);
+    st.orig_h = std::max(1, orig_height);
     st.crop_r = static_cast<double>(st.orig_w);
     st.crop_b = static_cast<double>(st.orig_h);
     st.allow_overwrite = allow_overwrite;
     st.disabled_reason = std::wstring(overwrite_disabled_reason);
+    st.preview_bmp = std::move(preview_bitmap);
+    st.rebuild_preview = std::move(rebuild_preview);
     st.presets = {
         {L"Free", 0.0},
         {L"Original", static_cast<double>(st.orig_w) / static_cast<double>(st.orig_h)},
@@ -1621,8 +1916,6 @@ CropDialogResult show_crop_dialog(
     RECT cr{};
     ::GetClientRect(st.hwnd, &cr);
     rc.create_window_target(st.hwnd, cr.right, cr.bottom, dpi, st.rt);
-    st.preview_buf = build_preview_buffer(source);
-    st.preview_bmp = rc.upload_bitmap(st.rt.dc.Get(), st.preview_buf);
 
     if (owner && ::IsWindow(owner)) ::EnableWindow(owner, FALSE);
     st.paint();
@@ -1658,7 +1951,10 @@ TransformDialogResult show_transform_dialog(
     HWND owner,
     RenderContext& rc,
     ThemeManager& theme_mgr,
-    const ImageBuffer& source,
+    int orig_width,
+    int orig_height,
+    Microsoft::WRL::ComPtr<ID2D1Bitmap1> preview_bitmap,
+    std::function<Microsoft::WRL::ComPtr<ID2D1Bitmap1>()> rebuild_preview,
     bool allow_overwrite,
     std::wstring_view overwrite_disabled_reason
 ) {
@@ -1680,10 +1976,12 @@ TransformDialogResult show_transform_dialog(
     st.rc = &rc;
     st.theme_mgr = &theme_mgr;
     st.tooltip = std::make_unique<FluentToolTip>(rc);
-    st.orig_w = std::max(1, source.width);
-    st.orig_h = std::max(1, source.height);
+    st.orig_w = std::max(1, orig_width);
+    st.orig_h = std::max(1, orig_height);
     st.allow_overwrite = allow_overwrite;
     st.disabled_reason = std::wstring(overwrite_disabled_reason);
+    st.preview_bmp = std::move(preview_bitmap);
+    st.rebuild_preview = std::move(rebuild_preview);
 
     const float dpi = static_cast<float>(owner ? ::GetDpiForWindow(owner) : 96u);
     const float scale = dpi / 96.0f;
@@ -1707,8 +2005,6 @@ TransformDialogResult show_transform_dialog(
     RECT cr{};
     ::GetClientRect(st.hwnd, &cr);
     rc.create_window_target(st.hwnd, cr.right, cr.bottom, dpi, st.rt);
-    st.preview_buf = build_preview_buffer(source);
-    st.preview_bmp = rc.upload_bitmap(st.rt.dc.Get(), st.preview_buf);
 
     if (owner && ::IsWindow(owner)) ::EnableWindow(owner, FALSE);
     st.paint();

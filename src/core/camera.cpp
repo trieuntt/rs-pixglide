@@ -215,15 +215,33 @@ void Camera::start_zoom_animation(
     }
 
     if (has_mouse_anchor) {
-        const bool moved =
-            !animating_ || !anchor_is_mouse_ || !has_anchor_ ||
-            std::abs(mouse_vp.x - anchor_vp_.x) > 1.5 ||
-            std::abs(mouse_vp.y - anchor_vp_.y) > 1.5;
-        if (moved) {
-            anchor_vp_ = mouse_vp;
-            anchor_img_ = viewport_to_image(mouse_vp);
-            has_anchor_ = true;
-            anchor_is_mouse_ = true;
+        // If cursor is outside the rendered image rectangle (e.g., over letterbox margins
+        // or the bottom toolbar), anchor to the viewport center instead of an out-of-bounds
+        // image coordinate that would pull the image off-center.
+        const double sw = static_cast<double>(img_w_) * zoom_;
+        const double sh = static_cast<double>(img_h_) * zoom_;
+        const bool over_image =
+            mouse_vp.x >= offset_x_ && mouse_vp.x <= offset_x_ + sw &&
+            mouse_vp.y >= offset_y_ && mouse_vp.y <= offset_y_ + sh;
+        if (!over_image) {
+            if (!animating_ || anchor_is_mouse_ || !has_anchor_) {
+                Point2D center{vp_w_ * 0.5, vp_h_ * 0.5};
+                anchor_vp_ = center;
+                anchor_img_ = viewport_to_image(center);
+                has_anchor_ = true;
+                anchor_is_mouse_ = false;
+            }
+        } else {
+            const bool moved =
+                !animating_ || !anchor_is_mouse_ || !has_anchor_ ||
+                std::abs(mouse_vp.x - anchor_vp_.x) > 1.5 ||
+                std::abs(mouse_vp.y - anchor_vp_.y) > 1.5;
+            if (moved) {
+                anchor_vp_ = mouse_vp;
+                anchor_img_ = viewport_to_image(mouse_vp);
+                has_anchor_ = true;
+                anchor_is_mouse_ = true;
+            }
         }
     } else {
         if (!animating_ || anchor_is_mouse_ || !has_anchor_) {

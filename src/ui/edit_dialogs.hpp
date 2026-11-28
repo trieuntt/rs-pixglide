@@ -5,7 +5,10 @@
 #include "ui/theme.hpp"
 
 #include <windows.h>
+#include <d2d1_3.h>
+#include <wrl/client.h>
 
+#include <functional>
 #include <string_view>
 
 namespace viewra::ui {
@@ -52,7 +55,10 @@ CropDialogResult show_crop_dialog(
     HWND owner,
     RenderContext& rc,
     ThemeManager& theme_mgr,
-    const ImageBuffer& source,
+    int orig_width,
+    int orig_height,
+    Microsoft::WRL::ComPtr<ID2D1Bitmap1> preview_bitmap,
+    std::function<Microsoft::WRL::ComPtr<ID2D1Bitmap1>()> rebuild_preview,
     bool allow_overwrite,
     std::wstring_view overwrite_disabled_reason
 );
@@ -61,7 +67,10 @@ TransformDialogResult show_transform_dialog(
     HWND owner,
     RenderContext& rc,
     ThemeManager& theme_mgr,
-    const ImageBuffer& source,
+    int orig_width,
+    int orig_height,
+    Microsoft::WRL::ComPtr<ID2D1Bitmap1> preview_bitmap,
+    std::function<Microsoft::WRL::ComPtr<ID2D1Bitmap1>()> rebuild_preview,
     bool allow_overwrite,
     std::wstring_view overwrite_disabled_reason
 );

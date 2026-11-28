@@ -53,6 +53,11 @@ public:
     // On-demand CPU readback (applies pending visual_rot_steps_ only when Copy / Save As / Edit is invoked).
     ImageBuffer capture_current_buffer(ID2D1DeviceContext5* dc, const RenderContext& rc) const;
 
+    // Fast GPU-to-GPU preview bitmap (<= max_side, applies pending visual_rot_steps_) with zero CPU readback.
+    Microsoft::WRL::ComPtr<ID2D1Bitmap1> create_gpu_preview_bitmap(const RenderContext& rc, int max_side = 1920) const;
+
+    [[nodiscard]] int effective_width() const noexcept;
+    [[nodiscard]] int effective_height() const noexcept;
     [[nodiscard]] bool has_image() const noexcept { return bitmap_ != nullptr && camera_.has_image(); }
     [[nodiscard]] Camera& camera() noexcept { return camera_; }
     [[nodiscard]] const Camera& camera() const noexcept { return camera_; }

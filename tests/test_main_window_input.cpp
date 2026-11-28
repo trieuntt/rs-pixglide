@@ -1,7 +1,9 @@
 #include <gtest/gtest.h>
 
+#include "ui/edit_dialogs.hpp"
 #include "ui/main_window.hpp"
 
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 
@@ -102,6 +104,101 @@ TEST(MainWindowInputTest, ToolbarAndInfoCloseClicksSurviveSynchronousCaptureChan
         ::SendMessageW(hwnd, WM_LBUTTONUP, 0, info_lp);
         EXPECT_TRUE(MainWindowTestPeer::info_panel_visible(win));
     }
+
+    std::filesystem::remove_all(tmp_dir, ec);
+}
+
+TEST(MainWindowInputTest, GpuPreviewBitmapDownscalesLargeRotatedImageWithoutCpuReadback) {
+    RenderContext rc;
+    ASSERT_TRUE(rc.initialize());
+
+    // Create a hidden top-level host window to obtain a valid ID2D1DeviceContext5
+    const auto tmp_dir = std::filesystem::temp_directory_path() / L"viewra_gpu_preview_test";
+    std::error_code ec;
+    std::filesystem::create_directories(tmp_dir, ec);
+    win32::SettingsManager settings(tmp_dir / L"settings.json");
+    ThemeManager theme_mgr(settings.theme_mode());
+    win32::FileAssociationManager file_assoc;
+
+    {
+        MainWindow win(rc, settings, theme_mgr, file_assoc, nullptr, nullptr);
+        ASSERT_TRUE(win.create_and_show(/*show=*/false));
+
+        // Upload a 4000x3000 (12MP) image into an ImageCanvas and visually rotate 90 deg CW
+        Microsoft::WRL::ComPtr<ID2D1DeviceContext5> dc;
+        ASSERT_TRUE(SUCCEEDED(rc.d2d_device()->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &dc)));
+
+        ImageBuffer large = ImageBuffer::allocate(4000, 3000, false);
+        ASSERT_FALSE(large.empty());
+        ImageCanvas canvas;
+        canvas.set_bounds({0.0f, 0.0f, 1200.0f, 800.0f});
+        canvas.set_image(dc.Get(), rc, large, true, false);
+        canvas.rotate_visual_90(1); // effective size is now 3000x4000
+
+        EXPECT_EQ(canvas.effective_width(), 3000);
+        EXPECT_EQ(canvas.effective_height(), 4000);
+
+        const auto t0 = std::chrono::steady_clock::now();
+        auto preview = canvas.create_gpu_preview_bitmap(rc, 1920);
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+
+        ASSERT_NE(preview, nullptr);
+        const auto psz = preview->GetPixelSize();
+        EXPECT_EQ(psz.width, 1440u);
+        EXPECT_EQ(psz.height, 1920u);
+        EXPECT_LT(ms, 500) << "GPU preview generation unexpectedly slow: " << ms << "ms";
+    }
+
+    std::filesystem::remove_all(tmp_dir, ec);
+}
+
+namespace {
+UINT_PTR g_resize_test_timer = 0;
+
+void CALLBACK resize_dialog_drive_timer(HWND, UINT, UINT_PTR id, DWORD) {
+    HWND dlg = ::FindWindowW(L"ViewraResizeDialog", L"Resize Image");
+    if (!dlg) return;
+    ::KillTimer(nullptr, id);
+    g_resize_test_timer = 0;
+
+    // 1. Initial focus is Width ("1920" all-selected); type "800" -> Height syncs to 450
+    ::SendMessageW(dlg, WM_CHAR, L'8', 0);
+    ::SendMessageW(dlg, WM_CHAR, L'0', 0);
+    ::SendMessageW(dlg, WM_CHAR, L'0', 0);
+
+    // 2. Press Tab to move focus to Height (selects "450"), type "600" -> Width syncs to 1067
+    ::SendMessageW(dlg, WM_KEYDOWN, VK_TAB, 0);
+    ::SendMessageW(dlg, WM_CHAR, L'6', 0);
+    ::SendMessageW(dlg, WM_CHAR, L'0', 0);
+    ::SendMessageW(dlg, WM_CHAR, L'0', 0);
+
+    // 3. Press Enter to commit
+    ::SendMessageW(dlg, WM_KEYDOWN, VK_RETURN, 0);
+}
+} // namespace
+
+TEST(MainWindowInputTest, ResizeDialogDirect2DInputsAcceptFocusTypingAndTabSync) {
+    RenderContext rc;
+    ASSERT_TRUE(rc.initialize());
+
+    const auto tmp_dir = std::filesystem::temp_directory_path() / L"viewra_resize_input_test";
+    std::error_code ec;
+    std::filesystem::create_directories(tmp_dir, ec);
+    win32::SettingsManager settings(tmp_dir / L"settings.json");
+    ThemeManager theme_mgr(settings.theme_mode());
+
+    g_resize_test_timer = ::SetTimer(nullptr, 0, 25, &resize_dialog_drive_timer);
+    ASSERT_NE(g_resize_test_timer, 0u);
+
+    auto res = show_resize_dialog(nullptr, rc, theme_mgr, 1920, 1080, true, L"");
+    if (g_resize_test_timer != 0) {
+        ::KillTimer(nullptr, g_resize_test_timer);
+        g_resize_test_timer = 0;
+    }
+
+    EXPECT_EQ(res.mode, EditSaveMode::Overwrite);
+    EXPECT_EQ(res.width, 1067);
+    EXPECT_EQ(res.height, 600);
 
     std::filesystem::remove_all(tmp_dir, ec);
 }

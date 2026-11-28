@@ -81,3 +81,48 @@ TEST(CameraZoom, RotateNonFitEnforcesFitScaleFloor) {
     EXPECT_TRUE(cam.is_fit_mode());
     EXPECT_GE(cam.zoom_factor(), cam.compute_fit_scale() - 1e-6);
 }
+
+TEST(CameraZoom, WheelZoomOutsideImageRectCentersWithoutDrift) {
+    viewra::Camera cam;
+    cam.set_viewport(1600.0, 900.0);
+    cam.set_image_size(1000, 2000, true); // fit = 0.45, drawn at x in [575, 1025]
+
+    // Scroll mouse wheel while cursor is in the empty right letterbox margin (x=1400 > 1025)
+    viewra::Point2D outside_cursor{1400.0, 450.0};
+    ASSERT_TRUE(cam.wheel_zoom(120 * 10, outside_cursor));
+    for (int i = 0; i < 80 && cam.is_animating(); ++i) {
+        cam.step_animation(0.016);
+        const double cx = cam.offset_x() + 1000.0 * cam.zoom_factor() * 0.5;
+        const double cy = cam.offset_y() + 2000.0 * cam.zoom_factor() * 0.5;
+        EXPECT_NEAR(cx, 800.0, 1e-4);
+        EXPECT_NEAR(cy, 450.0, 1e-4);
+    }
+    EXPECT_FALSE(cam.is_animating());
+    EXPECT_GT(cam.zoom_factor(), 1.5);
+    EXPECT_NEAR(cam.offset_x() + 1000.0 * cam.zoom_factor() * 0.5, 800.0, 1e-4);
+    EXPECT_NEAR(cam.offset_y() + 2000.0 * cam.zoom_factor() * 0.5, 450.0, 1e-4);
+}
+
+TEST(CameraZoom, StepZoomInAndOutPreservesExactCenter) {
+    viewra::Camera cam;
+    cam.set_viewport(1200.0, 800.0);
+    cam.set_image_size(3000, 2000, true);
+
+    for (int step = 0; step < 6; ++step) {
+        cam.zoom_in(true);
+        for (int i = 0; i < 60 && cam.is_animating(); ++i) {
+            cam.step_animation(0.016);
+            EXPECT_NEAR(cam.offset_x() + 3000.0 * cam.zoom_factor() * 0.5, 600.0, 1e-4);
+            EXPECT_NEAR(cam.offset_y() + 2000.0 * cam.zoom_factor() * 0.5, 400.0, 1e-4);
+        }
+    }
+    for (int step = 0; step < 6; ++step) {
+        cam.zoom_out(true);
+        for (int i = 0; i < 60 && cam.is_animating(); ++i) {
+            cam.step_animation(0.016);
+            EXPECT_NEAR(cam.offset_x() + 3000.0 * cam.zoom_factor() * 0.5, 600.0, 1e-4);
+            EXPECT_NEAR(cam.offset_y() + 2000.0 * cam.zoom_factor() * 0.5, 400.0, 1e-4);
+        }
+    }
+    EXPECT_TRUE(cam.is_fit_mode());
+}

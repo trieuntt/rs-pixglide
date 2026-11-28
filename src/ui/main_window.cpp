@@ -1330,15 +1330,15 @@ void MainWindow::open_edit_menu() {
 void MainWindow::open_resize_dialog() {
     if (!canvas_.has_image()) return;
     ModalGuard guard(*this);
-    cache_manager_.flush_pending_saves(true);
     const bool was_anim = canvas_.is_playing_animation();
     if (was_anim) {
         canvas_.set_animation_paused(true);
         sync_anim_timer();
     }
 
-    auto buf = canvas_.capture_current_buffer(rt_.dc.Get(), rc_);
-    if (buf.empty()) {
+    const int orig_w = canvas_.effective_width();
+    const int orig_h = canvas_.effective_height();
+    if (orig_w <= 0 || orig_h <= 0) {
         if (was_anim) { canvas_.set_animation_paused(false); sync_anim_timer(); }
         return;
     }
@@ -1346,12 +1346,18 @@ void MainWindow::open_resize_dialog() {
     auto [allow_ow, reason] = current_path_.has_value()
                                   ? can_overwrite_in_place(*current_path_)
                                   : std::make_pair(false, std::string("Clipboard image has no source file; use Save As."));
-    auto res = show_resize_dialog(hwnd_, rc_, theme_mgr_, buf.width, buf.height, allow_ow, win32::utf8_to_wide(reason));
+    auto res = show_resize_dialog(hwnd_, rc_, theme_mgr_, orig_w, orig_h, allow_ow, win32::utf8_to_wide(reason));
     if (res.mode != EditSaveMode::Cancelled) {
         HCURSOR prev_cur = ::SetCursor(::LoadCursorW(nullptr, IDC_WAIT));
-        auto resized = resize_buffer_lanczos3(buf, res.width, res.height);
-        ::SetCursor(prev_cur);
-        commit_edited_buffer(resized, res.mode == EditSaveMode::SaveAs, L"Resized");
+        cache_manager_.flush_pending_saves(true);
+        auto buf = canvas_.capture_current_buffer(rt_.dc.Get(), rc_);
+        if (!buf.empty()) {
+            auto resized = resize_buffer_lanczos3(buf, res.width, res.height);
+            ::SetCursor(prev_cur);
+            commit_edited_buffer(resized, res.mode == EditSaveMode::SaveAs, L"Resized");
+        } else {
+            ::SetCursor(prev_cur);
+        }
     }
     if (was_anim) {
         canvas_.set_animation_paused(false);
@@ -1362,15 +1368,16 @@ void MainWindow::open_resize_dialog() {
 void MainWindow::open_crop_dialog() {
     if (!canvas_.has_image()) return;
     ModalGuard guard(*this);
-    cache_manager_.flush_pending_saves(true);
     const bool was_anim = canvas_.is_playing_animation();
     if (was_anim) {
         canvas_.set_animation_paused(true);
         sync_anim_timer();
     }
 
-    auto buf = canvas_.capture_current_buffer(rt_.dc.Get(), rc_);
-    if (buf.empty()) {
+    const int orig_w = canvas_.effective_width();
+    const int orig_h = canvas_.effective_height();
+    auto preview = canvas_.create_gpu_preview_bitmap(rc_, 1920);
+    if (orig_w <= 0 || orig_h <= 0 || !preview) {
         if (was_anim) { canvas_.set_animation_paused(false); sync_anim_timer(); }
         return;
     }
@@ -1378,10 +1385,19 @@ void MainWindow::open_crop_dialog() {
     auto [allow_ow, reason] = current_path_.has_value()
                                   ? can_overwrite_in_place(*current_path_)
                                   : std::make_pair(false, std::string("Clipboard image has no source file; use Save As."));
-    auto res = show_crop_dialog(hwnd_, rc_, theme_mgr_, buf, allow_ow, win32::utf8_to_wide(reason));
+    auto rebuild = [this]() { return canvas_.create_gpu_preview_bitmap(rc_, 1920); };
+    auto res = show_crop_dialog(hwnd_, rc_, theme_mgr_, orig_w, orig_h, std::move(preview), rebuild, allow_ow, win32::utf8_to_wide(reason));
     if (res.mode != EditSaveMode::Cancelled) {
-        auto cropped = crop_buffer(buf, res.x, res.y, res.width, res.height);
-        commit_edited_buffer(cropped, res.mode == EditSaveMode::SaveAs, L"Cropped");
+        HCURSOR prev_cur = ::SetCursor(::LoadCursorW(nullptr, IDC_WAIT));
+        cache_manager_.flush_pending_saves(true);
+        auto buf = canvas_.capture_current_buffer(rt_.dc.Get(), rc_);
+        if (!buf.empty()) {
+            auto cropped = crop_buffer(buf, res.x, res.y, res.width, res.height);
+            ::SetCursor(prev_cur);
+            commit_edited_buffer(cropped, res.mode == EditSaveMode::SaveAs, L"Cropped");
+        } else {
+            ::SetCursor(prev_cur);
+        }
     }
     if (was_anim) {
         canvas_.set_animation_paused(false);
@@ -1392,15 +1408,16 @@ void MainWindow::open_crop_dialog() {
 void MainWindow::open_transform_dialog() {
     if (!canvas_.has_image()) return;
     ModalGuard guard(*this);
-    cache_manager_.flush_pending_saves(true);
     const bool was_anim = canvas_.is_playing_animation();
     if (was_anim) {
         canvas_.set_animation_paused(true);
         sync_anim_timer();
     }
 
-    auto buf = canvas_.capture_current_buffer(rt_.dc.Get(), rc_);
-    if (buf.empty()) {
+    const int orig_w = canvas_.effective_width();
+    const int orig_h = canvas_.effective_height();
+    auto preview = canvas_.create_gpu_preview_bitmap(rc_, 1920);
+    if (orig_w <= 0 || orig_h <= 0 || !preview) {
         if (was_anim) { canvas_.set_animation_paused(false); sync_anim_timer(); }
         return;
     }
@@ -1408,12 +1425,19 @@ void MainWindow::open_transform_dialog() {
     auto [allow_ow, reason] = current_path_.has_value()
                                   ? can_overwrite_in_place(*current_path_)
                                   : std::make_pair(false, std::string("Clipboard image has no source file; use Save As."));
-    auto res = show_transform_dialog(hwnd_, rc_, theme_mgr_, buf, allow_ow, win32::utf8_to_wide(reason));
+    auto rebuild = [this]() { return canvas_.create_gpu_preview_bitmap(rc_, 1920); };
+    auto res = show_transform_dialog(hwnd_, rc_, theme_mgr_, orig_w, orig_h, std::move(preview), rebuild, allow_ow, win32::utf8_to_wide(reason));
     if (res.mode != EditSaveMode::Cancelled) {
         HCURSOR prev_cur = ::SetCursor(::LoadCursorW(nullptr, IDC_WAIT));
-        auto xformed = transform_buffer(buf, res.rot90_steps, res.flip_h, res.flip_v, res.angle_deg);
-        ::SetCursor(prev_cur);
-        commit_edited_buffer(xformed, res.mode == EditSaveMode::SaveAs, L"Transformed");
+        cache_manager_.flush_pending_saves(true);
+        auto buf = canvas_.capture_current_buffer(rt_.dc.Get(), rc_);
+        if (!buf.empty()) {
+            auto xformed = transform_buffer(buf, res.rot90_steps, res.flip_h, res.flip_v, res.angle_deg);
+            ::SetCursor(prev_cur);
+            commit_edited_buffer(xformed, res.mode == EditSaveMode::SaveAs, L"Transformed");
+        } else {
+            ::SetCursor(prev_cur);
+        }
     }
     if (was_anim) {
         canvas_.set_animation_paused(false);
