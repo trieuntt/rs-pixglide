@@ -1,0 +1,9 @@
+build/
+dist/
+out/
+vcpkg_installed/
+.vs/
+*.user
+*.suo
+*.pdb
+*.log
