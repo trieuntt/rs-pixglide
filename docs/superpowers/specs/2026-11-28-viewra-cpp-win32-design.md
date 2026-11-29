@@ -180,7 +180,7 @@ Viewra project/
 - **Smooth Micro-Transitions:** Hover/press/checked background interpolations animate smoothly over `150 ms` ease-out — automatically snapping to `0 ms` when Windows `SPI_GETCLIENTAREAANIMATION` is disabled (`prefers-reduced-motion`).
 - **Visible Keyboard Focus Rings:** Every interactive widget (`Button`, `Checkbox`, `ComboBox`, `Tab`, `Slider`, `PresetChip`) renders a crisp `2 px` `accent` focus ring when focused via keyboard (`Tab`/`Shift+Tab`), hidden during pure mouse clicks (matching native Windows 11 `WM_CHANGEUISTATE` / `UISF_HIDEFOCUS` behavior!).
 - **Proper Cursors Everywhere:** Interactive buttons/chips/tabs/checkboxes/combos use `IDC_HAND` or standard crisp feedback; `ImageCanvas` uses `OpenHand` / `ClosedHand` / `Arrow`; `CropCanvas` uses exact directional resize cursors (`IDC_SIZENWSE`, `IDC_SIZENESW`, `IDC_SIZEWE`, `IDC_SIZENS`, `IDC_SIZEALL`, `IDC_CROSS`).
-- **Exact Spec Compliance:** All 30 Dark/Light tokens, typography sizes (`11px..18px` `Segoe UI Variable Text`), radii (`3/4/6/8px`), toolbar height (`42px`), responsive breakpoints (`<720px`, `<560px`), InfoPanel (`284px`), and dialog dimensions match `docs/cpp-win32-spec/` verbatim.
+- **Exact Spec Compliance & Refined Design System:** See [docs/design-system.md](../../design-system.md) for the calibrated 30 Dark/Light color tokens, strict integer `Segoe UI` type ramp (`12/13/14/16/18 px`), Regular (`400`) button weights, `1 px` input/combobox focus outlines, `0.50f` ClearType contrast floor, and 5-size optical SVG icon grids (`16/20/24/32/48 px`). Radii (`3/4/6/8px`), toolbar height (`42px`), responsive breakpoints (`<720px`, `<560px`), InfoPanel (`284px`), and dialog dimensions match `docs/cpp-win32-spec/` verbatim.
 
 ---
 

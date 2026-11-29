@@ -294,6 +294,7 @@ struct PopupMenuState {
     float radius = 8.0f;
     int hovered = -1;
     int chosen = -1;
+    bool lbutton_pressed = false;
     bool done = false;
     LPCWSTR cursor = IDC_ARROW;
 
@@ -306,11 +307,9 @@ struct PopupMenuState {
             fluent::stroke_rounded(dc, box, radius, palette->border_strong, 1.0f);
 
             auto fmt = rc->create_text_format(13.0f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            auto fmt_sel = rc->create_text_format(13.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            ComPtr<ID2D1SolidColorBrush> fg_b, dis_b, acc_b;
+            ComPtr<ID2D1SolidColorBrush> fg_b, dis_b;
             dc->CreateSolidColorBrush(palette->text_primary, &fg_b);
             dc->CreateSolidColorBrush(palette->text_disabled, &dis_b);
-            dc->CreateSolidColorBrush(palette->accent, &acc_b);
 
             float y = box.top + pad;
             for (int i = 0; i < static_cast<int>(items->size()); ++i) {
@@ -318,11 +317,13 @@ struct PopupMenuState {
                 D2D1_RECT_F row{box.left + pad, y, box.right - pad, y + item_h};
                 if (it.selected) {
                     fluent::fill_rounded(dc, row, 4.0f, palette->accent_subtle);
+                    const float pill_cy = (row.top + row.bottom) * 0.5f;
+                    fluent::fill_rounded(dc, D2D1::RectF(row.left + 2.0f, pill_cy - 8.0f, row.left + 5.0f, pill_cy + 8.0f), 1.5f, palette->accent);
                 } else if (i == hovered && it.enabled) {
                     fluent::fill_rounded(dc, row, 4.0f, palette->surface_hover);
                 }
 
-                float text_left = row.left + 10.0f;
+                float text_left = row.left + 12.0f;
                 if (it.has_icon) {
                     const float iy = (row.top + row.bottom) * 0.5f - 8.0f;
                     icons.draw_icon(dc, it.icon, D2D1::RectF(row.left + 10.0f, iy, row.left + 26.0f, iy + 16.0f),
@@ -331,10 +332,9 @@ struct PopupMenuState {
                 }
 
                 D2D1_RECT_F tr{text_left, row.top, row.right - 10.0f, row.bottom};
-                auto* brush = !it.enabled ? dis_b.Get() : (it.selected ? acc_b.Get() : fg_b.Get());
-                auto* f = it.selected ? fmt_sel.Get() : fmt.Get();
-                if (f && brush) {
-                    dc->DrawTextW(it.label.c_str(), static_cast<UINT32>(it.label.size()), f, tr, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                auto* brush = !it.enabled ? dis_b.Get() : fg_b.Get();
+                if (fmt && brush) {
+                    dc->DrawTextW(it.label.c_str(), static_cast<UINT32>(it.label.size()), fmt.Get(), tr, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
                 }
                 y += item_h;
             }
@@ -380,15 +380,31 @@ LRESULT CALLBACK popup_menu_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             float x = static_cast<float>(GET_X_LPARAM(lp)) / scale;
             float y = static_cast<float>(GET_Y_LPARAM(lp)) / scale;
             D2D1_RECT_F box{st->margin, st->margin, static_cast<float>(st->logical_w) - st->margin, static_cast<float>(st->logical_h) - st->margin};
-            if (!rect_contains(box, x, y) || msg == WM_MBUTTONDOWN) {
+            if (!rect_contains(box, x, y) || msg != WM_LBUTTONDOWN) {
+                st->lbutton_pressed = false;
                 st->done = true;
                 return 0;
             }
+            // Wait for WM_LBUTTONUP to commit the selection so the popup absorbs the matching
+            // mouse-up and never leaks a click-through WM_LBUTTONUP to controls underneath.
+            st->lbutton_pressed = true;
+            int idx = st->hit_test_dip(x, y);
+            if (idx != st->hovered) {
+                st->hovered = idx;
+                st->repaint();
+            }
+            return 0;
+        }
+        case WM_LBUTTONUP: {
+            if (!st->lbutton_pressed) return 0;
+            st->lbutton_pressed = false;
+            float x = static_cast<float>(GET_X_LPARAM(lp)) / scale;
+            float y = static_cast<float>(GET_Y_LPARAM(lp)) / scale;
             int idx = st->hit_test_dip(x, y);
             if (idx >= 0 && (*st->items)[idx].enabled) {
                 st->chosen = idx;
-                st->done = true;
             }
+            st->done = true;
             return 0;
         }
         case WM_MOUSEWHEEL:
@@ -470,7 +486,7 @@ int show_fluent_popup_menu(
     bool any_icon = false;
     for (const auto& it : items) {
         if (it.has_icon) any_icon = true;
-        float w = fluent::measure_text_width(rc, it.label, 13.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+        float w = fluent::measure_text_width(rc, it.label, 13.0f, DWRITE_FONT_WEIGHT_NORMAL);
         max_label = std::max(max_label, w + (it.has_icon ? 56.0f : 28.0f));
     }
     st.item_h = any_icon ? 34.0f : 32.0f;

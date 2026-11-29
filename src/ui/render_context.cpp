@@ -167,7 +167,7 @@ void RenderContext::apply_crisp_text_params(
     }
 
     const float gamma = base_params ? base_params->GetGamma() : 1.8f;
-    const float contrast = std::max(0.65f, base_params ? base_params->GetEnhancedContrast() : 0.5f);
+    const float contrast = std::max(0.50f, base_params ? base_params->GetEnhancedContrast() : 0.5f);
     const float ct_level = opaque_target ? std::max(0.85f, base_params ? base_params->GetClearTypeLevel() : 1.0f) : 0.0f;
     const DWRITE_PIXEL_GEOMETRY geom =
         opaque_target

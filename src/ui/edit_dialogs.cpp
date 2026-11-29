@@ -383,9 +383,10 @@ struct ResizeState {
             rt.dc->DrawTextW(label, static_cast<UINT32>(wcslen(label)), lbl_fmt.Get(),
                              D2D1::RectF(lx, box.top, ix - 8.0f, box.bottom), sec_b.Get());
 
-            const D2D1_COLOR_F bg = focused ? p.input_focus : (hovered ? p.surface_hover : p.input_bg);
+            const D2D1_COLOR_F bg = focused ? p.input_focus : (hovered ? p.input_hover : p.input_bg);
+            const D2D1_COLOR_F border = focused ? p.accent : (hovered ? p.border_strong : p.border_subtle);
             fluent::fill_rounded(rt.dc.Get(), box, 4.0f, bg);
-            fluent::stroke_rounded(rt.dc.Get(), box, 4.0f, focused ? p.accent : p.border_strong, focused ? 1.5f : 1.0f);
+            fluent::stroke_rounded(rt.dc.Get(), box, 4.0f, border, 1.0f);
 
             const float text_left = box.left + 10.0f;
             const float text_w = std::max(10.0f, (box.right - box.left) - 20.0f);
@@ -1021,7 +1022,7 @@ struct CropState {
         float total_label_w = 0.0f;
         std::vector<float> label_ws(presets.size(), 0.0f);
         for (size_t i = 0; i < presets.size(); ++i) {
-            label_ws[i] = fluent::measure_text_width(*rc, presets[i].label, 12.0f, DWRITE_FONT_WEIGHT_MEDIUM);
+            label_ws[i] = fluent::measure_text_width(*rc, presets[i].label, 12.0f, DWRITE_FONT_WEIGHT_NORMAL);
             total_label_w += label_ws[i];
         }
         const float chip_gap = (avail_chips_w < 610.0f) ? 3.0f : 5.0f;
@@ -1048,7 +1049,7 @@ struct CropState {
         pixel_rect(px, py, pw, ph);
         const bool modified = (px != 0 || py != 0 || pw != orig_w || ph != orig_h);
         std::wstring dims = L"Output: " + std::to_wstring(pw) + L" × " + std::to_wstring(ph) + L" px";
-        auto dims_fmt = rc->create_text_format(12.0f, modified ? DWRITE_FONT_WEIGHT_MEDIUM : DWRITE_FONT_WEIGHT_NORMAL,
+        auto dims_fmt = rc->create_text_format(12.0f, DWRITE_FONT_WEIGHT_NORMAL,
                                                DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         rt.dc->DrawTextW(dims.c_str(), static_cast<UINT32>(dims.size()), dims_fmt.Get(),
                          D2D1::RectF(18.0f, by, 300.0f, by + footer_h), modified ? acc_b.Get() : sec_b.Get());
@@ -1491,7 +1492,7 @@ struct TransformState {
         x += 68.0f;
 
         auto make_chip = [&](const wchar_t* lbl, D2D1_RECT_F& out, int cid, bool checked) {
-            float cw = fluent::measure_text_width(*rc, lbl, 12.0f, DWRITE_FONT_WEIGHT_MEDIUM) + 20.0f;
+            float cw = fluent::measure_text_width(*rc, lbl, 12.0f, DWRITE_FONT_WEIGHT_NORMAL) + 20.0f;
             out = {x, cy_c - 13.0f, x + cw, cy_c + 13.0f};
             fluent::draw_button(rt.dc.Get(), *rc, out, lbl, ButtonVariant::PresetChip,
                                 {.hovered = (hover_ctrl == cid), .checked = checked}, p);
@@ -1523,8 +1524,8 @@ struct TransformState {
         fluent::fill_rounded(rt.dc.Get(), badge, 4.0f, p.surface_card);
         fluent::stroke_rounded(rt.dc.Get(), badge, 4.0f, p.border_subtle, 1.0f);
         std::wstring btxt = (angle_deg > 0 ? L"+" : L"") + std::to_wstring(angle_deg) + L"°";
-        auto badge_fmt = rc->create_text_format(12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-        rt.dc->DrawTextW(btxt.c_str(), static_cast<UINT32>(btxt.size()), badge_fmt.Get(), badge, acc_b.Get());
+        auto badge_fmt = rc->create_text_format(12.0f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        rt.dc->DrawTextW(btxt.c_str(), static_cast<UINT32>(btxt.size()), badge_fmt.Get(), badge, angle_deg != 0 ? acc_b.Get() : sec_b.Get());
 
         const float by = h - 14.0f - footer_h;
         std::wstring dims = L"Output: " + std::to_wstring(out_w) + L" × " + std::to_wstring(out_h) + L" px";
@@ -1533,7 +1534,7 @@ struct TransformState {
         else if (rot90_steps == 3) dims += L"  •  90° CCW";
 
         const bool modified = (out_w != orig_w || out_h != orig_h || angle_deg != 0 || rot90_steps != 0 || flip_v || flip_h);
-        auto dims_fmt = rc->create_text_format(12.0f, modified ? DWRITE_FONT_WEIGHT_MEDIUM : DWRITE_FONT_WEIGHT_NORMAL,
+        auto dims_fmt = rc->create_text_format(12.0f, DWRITE_FONT_WEIGHT_NORMAL,
                                                DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         rt.dc->DrawTextW(dims.c_str(), static_cast<UINT32>(dims.size()), dims_fmt.Get(),
                          D2D1::RectF(18.0f, by, 360.0f, by + footer_h), modified ? acc_b.Get() : sec_b.Get());

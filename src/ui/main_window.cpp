@@ -892,7 +892,7 @@ void MainWindow::paint_toolbar(float w, float h, const ThemePalette& p) {
     ComPtr<ID2D1SolidColorBrush> bg_b, div_b, meta_b;
     rt_.dc->CreateSolidColorBrush(p.surface_toolbar, &bg_b);
     rt_.dc->CreateSolidColorBrush(p.border_subtle, &div_b);
-    rt_.dc->CreateSolidColorBrush(p.text_primary, &meta_b);
+    rt_.dc->CreateSolidColorBrush(p.text_secondary, &meta_b);
 
     rt_.dc->FillRectangle(toolbar_rect_, bg_b.Get());
     rt_.dc->FillRectangle(D2D1::RectF(0.0f, toolbar_rect_.top, w, toolbar_rect_.top + px1), div_b.Get());
@@ -901,7 +901,7 @@ void MainWindow::paint_toolbar(float w, float h, const ThemePalette& p) {
     if (w >= 720.0f) {
         std::wstring meta = build_toolbar_meta_text();
         if (!meta.empty()) {
-            auto fmt = rc_.create_ellipsis_text_format(12.5f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            auto fmt = rc_.create_ellipsis_text_format(12.0f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             if (fmt && meta_b) {
                 D2D1_RECT_F mr{snap(12.0f), snap(toolbar_rect_.top), snap(std::max(12.0f, tb_rects_[BtnPrev].left - 8.0f)), snap(h)};
                 rt_.dc->DrawTextW(meta.c_str(), static_cast<UINT32>(meta.size()), fmt.Get(), mr, meta_b.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
@@ -924,7 +924,7 @@ void MainWindow::paint_toolbar(float w, float h, const ThemePalette& p) {
             .disabled = !is_toolbar_btn_enabled(id),
             .checked = checked,
         };
-        fluent::draw_icon_button(rt_.dc.Get(), icons_, tb_rects_[id], ic, 18.0f, st, p, danger, accent_chk);
+        fluent::draw_icon_button(rt_.dc.Get(), icons_, tb_rects_[id], ic, 16.0f, st, p, danger, accent_chk);
     };
 
     draw_ic(BtnPrev, IconId::Prev);

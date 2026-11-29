@@ -196,7 +196,7 @@ void InfoPanel::paint(
     dc->FillRectangle(D2D1::RectF(lx, bounds_.top, lx + px_x, bounds_.bottom), div_b.Get());
 
     // Header
-    auto title_fmt = rc.create_text_format(15.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    auto title_fmt = rc.create_text_format(16.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     if (title_fmt) {
         D2D1_RECT_F tr{snap_x(header_rect_.left + 16.0f), snap_y(header_rect_.top), snap_x(close_btn_rect_.left - 8.0f), snap_y(header_rect_.bottom)};
         dc->DrawTextW(L"Image Properties", 16, title_fmt.Get(), tr, pri_b.Get());
@@ -211,7 +211,7 @@ void InfoPanel::paint(
     // Scrollable body
     dc->PushAxisAlignedClip(scroll_rect_, D2D1_ANTIALIAS_MODE_ALIASED);
 
-    auto sec_fmt = rc.create_text_format(11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+    auto sec_fmt = rc.create_text_format(12.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
     auto key_fmt = rc.create_text_format(12.0f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
     auto empty_fmt = rc.create_text_format(13.0f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
 

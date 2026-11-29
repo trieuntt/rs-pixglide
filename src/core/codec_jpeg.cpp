@@ -218,7 +218,7 @@ JpegDecodedInfo decode_jpeg_memory(std::span<const uint8_t> bytes, bool raw_stra
     }
 
     if (tjDecompress2(dec.get(), bytes.data(), static_cast<unsigned long>(bytes.size()),
-                      buf.pixels.data(), width, buf.stride, height, TJPF_BGRA, TJFLAG_FASTDCT) != 0) {
+                      buf.pixels.data(), width, buf.stride, height, TJPF_BGRA, TJFLAG_ACCURATEDCT) != 0) {
         info.fallback_to_wic = true;
         info.error = tjGetErrorStr2(dec.get());
         return info;
@@ -279,7 +279,7 @@ bool encode_jpeg_bytes(
     unsigned long raw_size = 0;
 
     if (tjCompress2(enc.get(), src->pixels.data(), src->width, src->stride, src->height,
-                    TJPF_BGRA, &raw_buf, &raw_size, subsamp, q, TJFLAG_FASTDCT) != 0 ||
+                    TJPF_BGRA, &raw_buf, &raw_size, subsamp, q, TJFLAG_ACCURATEDCT) != 0 ||
         !raw_buf || raw_size == 0) {
         error = tjGetErrorStr2(enc.get());
         if (raw_buf) tjFree(raw_buf);

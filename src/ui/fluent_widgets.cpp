@@ -116,33 +116,35 @@ void draw_button(
     D2D1_COLOR_F border{0, 0, 0, 0};
     D2D1_COLOR_F fg = p.text_primary;
     float font_size = 13.0f;
-    DWRITE_FONT_WEIGHT weight = DWRITE_FONT_WEIGHT_MEDIUM;
+    // Windows 11 Fluent 2 uses Regular (400) for all buttons (Primary, Secondary, Danger, Chips).
+    // Avoiding Medium/SemiBold inside buttons keeps 96 DPI Segoe UI strokes crisp and uncluttered.
+    DWRITE_FONT_WEIGHT weight = DWRITE_FONT_WEIGHT_NORMAL;
 
     switch (variant) {
         case ButtonVariant::Primary:
-            weight = DWRITE_FONT_WEIGHT_SEMI_BOLD;
             if (st.disabled) {
                 bg = p.surface_hover;
                 fg = p.text_disabled;
             } else {
-                bg = st.hovered ? p.accent_hover : p.accent;
+                bg = st.pressed ? lerp_color(p.accent, p.surface_pressed, 0.14f)
+                                : (st.hovered ? p.accent_hover : p.accent);
                 fg = p.accent_text;
             }
             break;
         case ButtonVariant::Secondary:
-            weight = DWRITE_FONT_WEIGHT_MEDIUM;
-            border = p.border_strong;
-            bg = st.pressed ? p.surface_pressed : (st.hovered ? p.surface_hover : p.surface_card);
+            border = (st.hovered && !st.disabled) ? p.border_strong : p.border_subtle;
+            bg = st.disabled ? p.surface_card
+                             : (st.pressed ? p.control_pressed
+                                           : (st.hovered ? p.control_hover : p.control_bg));
             fg = st.disabled ? p.text_disabled : p.text_primary;
             break;
         case ButtonVariant::Danger:
-            weight = DWRITE_FONT_WEIGHT_SEMI_BOLD;
-            bg = st.hovered ? p.danger_hover : p.danger;
+            bg = st.pressed ? lerp_color(p.danger, p.surface_pressed, 0.16f)
+                            : (st.hovered ? p.danger_hover : p.danger);
             fg = p.danger_text;
             break;
         case ButtonVariant::ZoomPill:
-            font_size = 12.5f;
-            weight = DWRITE_FONT_WEIGHT_NORMAL;
+            font_size = 12.0f;
             if (st.disabled) {
                 fg = p.text_disabled;
             } else {
@@ -153,21 +155,20 @@ void draw_button(
             break;
         case ButtonVariant::PresetChip:
             font_size = 12.0f;
-            weight = DWRITE_FONT_WEIGHT_MEDIUM;
             if (st.checked) {
                 bg = p.accent_subtle;
                 border = p.accent;
                 fg = p.accent;
             } else if (st.pressed) {
-                bg = p.surface_pressed;
+                bg = p.control_pressed;
                 border = p.border_strong;
                 fg = p.text_primary;
             } else if (st.hovered) {
-                bg = p.surface_hover;
+                bg = p.control_hover;
                 border = p.border_strong;
                 fg = p.text_primary;
             } else {
-                bg = p.surface_card;
+                bg = p.control_bg;
                 border = p.border_subtle;
                 fg = p.text_secondary;
             }
@@ -240,7 +241,7 @@ void draw_combobox(
     const ThemePalette& p
 ) {
     D2D1_COLOR_F bg = (is_open || st.pressed) ? p.control_pressed : (st.hovered ? p.control_hover : p.control_bg);
-    D2D1_COLOR_F border = (is_open || st.focused) ? p.accent : p.border_strong;
+    D2D1_COLOR_F border = (is_open || st.focused) ? p.accent : (st.hovered ? p.border_strong : p.border_subtle);
     fill_rounded(dc, rect, 4.0f, bg);
     stroke_rounded(dc, rect, 4.0f, border, 1.0f);
 
@@ -252,8 +253,8 @@ void draw_combobox(
     }
 
     const float cy = (rect.top + rect.bottom) * 0.5f;
-    const float cx = rect.right - 13.0f;
-    icons.draw_icon(dc, IconId::ChevronDown, D2D1::RectF(cx - 6.0f, cy - 6.0f, cx + 6.0f, cy + 6.0f), p.icon_toolbar);
+    const float cx = rect.right - 14.0f;
+    icons.draw_icon(dc, IconId::ChevronDown, D2D1::RectF(cx - 8.0f, cy - 8.0f, cx + 8.0f, cy + 8.0f), p.icon_toolbar);
 
     if (st.focused && !is_open) {
         draw_focus_ring(dc, rect, 4.0f, p);
@@ -276,7 +277,7 @@ void draw_tab_bar(
     for (int i = 0; i < static_cast<int>(labels.size()); ++i) {
         const bool selected = (i == active_index);
         const bool hovered = (i == hovered_index);
-        const float tw = measure_text_width(rc, labels[i], 13.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD) + 32.0f;
+        const float tw = measure_text_width(rc, labels[i], 14.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD) + 28.0f;
         D2D1_RECT_F tr{x, rect.top, x + tw, rect.bottom};
         if (out_tab_rects) out_tab_rects->push_back(tr);
 
@@ -285,21 +286,18 @@ void draw_tab_bar(
         }
 
         auto fmt = rc.create_text_format(
-            13.0f,
-            selected ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_MEDIUM,
+            14.0f,
+            selected ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
             DWRITE_TEXT_ALIGNMENT_CENTER,
             DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-        D2D1_COLOR_F fg = selected ? p.accent : (hovered ? p.text_primary : p.text_secondary);
+        D2D1_COLOR_F fg = selected ? p.text_primary : (hovered ? p.text_primary : p.text_secondary);
         auto brush = make_brush(dc, fg);
         if (fmt && brush) {
             dc->DrawTextW(labels[i].data(), static_cast<UINT32>(labels[i].size()), fmt.Get(), tr, brush.Get());
         }
 
         if (selected) {
-            auto acc = make_brush(dc, p.accent);
-            if (acc) {
-                dc->FillRectangle(D2D1::RectF(tr.left, tr.bottom - 2.0f, tr.right, tr.bottom), acc.Get());
-            }
+            fill_rounded(dc, D2D1::RectF(tr.left + 10.0f, tr.bottom - 3.0f, tr.right - 10.0f, tr.bottom), 1.5f, p.accent);
         }
         if (i == focused_index) {
             draw_focus_ring(dc, tr, 4.0f, p);
@@ -378,7 +376,7 @@ void draw_toast_pill(
     const ThemePalette& p
 ) {
     if (text.empty()) return;
-    auto fmt = rc.create_text_format(12.5f, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    auto fmt = rc.create_text_format(13.0f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     if (!fmt) return;
     const float max_w = std::max(120.0f, (canvas_rect.right - canvas_rect.left) - 48.0f);
     auto layout = rc.create_text_layout(text, fmt.Get(), max_w, 80.0f);

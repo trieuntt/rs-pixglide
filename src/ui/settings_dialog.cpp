@@ -59,6 +59,7 @@ struct NoticeState {
     D2D1_RECT_F btn_no{};
     D2D1_RECT_F btn_yes{};
     int hovered_btn = -1; // 0=ok/yes, 1=no
+    int pressed_btn = -1;
     int focused_btn = -1;
     bool tracking_leave = false;
     LPCWSTR cursor = IDC_ARROW;
@@ -99,7 +100,7 @@ struct NoticeState {
         rt.dc->CreateSolidColorBrush(p.text_primary, &pri_b);
         rt.dc->CreateSolidColorBrush(p.text_secondary, &sec_b);
 
-        auto t_fmt = rc->create_text_format(15.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+        auto t_fmt = rc->create_text_format(16.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
         auto m_fmt = rc->create_text_format(13.0f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
         if (t_fmt) t_fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
         if (m_fmt) m_fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
@@ -122,13 +123,13 @@ struct NoticeState {
             btn_yes = {w - 18.0f - 74.0f, btn_y, w - 18.0f, btn_y + 30.0f};
             btn_no = {btn_yes.left - 8.0f - 74.0f, btn_y, btn_yes.left - 8.0f, btn_y + 30.0f};
             fluent::draw_button(rt.dc.Get(), *rc, btn_no, L"No", ButtonVariant::Secondary,
-                                {.hovered = (hovered_btn == 1), .focused = (focused_btn == 1)}, p);
+                                {.hovered = (hovered_btn == 1), .pressed = (pressed_btn == 1), .focused = (focused_btn == 1)}, p);
             fluent::draw_button(rt.dc.Get(), *rc, btn_yes, L"Yes", ButtonVariant::Danger,
-                                {.hovered = (hovered_btn == 0), .focused = (focused_btn == 0)}, p);
+                                {.hovered = (hovered_btn == 0), .pressed = (pressed_btn == 0), .focused = (focused_btn == 0)}, p);
         } else {
             btn_ok = {w - 18.0f - 76.0f, btn_y, w - 18.0f, btn_y + 30.0f};
             fluent::draw_button(rt.dc.Get(), *rc, btn_ok, L"OK", ButtonVariant::Primary,
-                                {.hovered = (hovered_btn == 0), .focused = (focused_btn == 0)}, p);
+                                {.hovered = (hovered_btn == 0), .pressed = (pressed_btn == 0), .focused = (focused_btn == 0)}, p);
         }
 
         HRESULT hr = rt.dc->EndDraw();
@@ -220,18 +221,43 @@ LRESULT CALLBACK notice_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 ::InvalidateRect(hwnd, nullptr, FALSE);
             }
             return 0;
+        case WM_LBUTTONDOWN: {
+            float x = static_cast<float>(GET_X_LPARAM(lp)) / scale;
+            float y = static_cast<float>(GET_Y_LPARAM(lp)) / scale;
+            st->pressed_btn = -1;
+            if (st->is_confirm) {
+                if (rect_contains(st->btn_yes, x, y)) st->pressed_btn = 0;
+                else if (rect_contains(st->btn_no, x, y)) st->pressed_btn = 1;
+            } else if (rect_contains(st->btn_ok, x, y)) {
+                st->pressed_btn = 0;
+            }
+            if (st->pressed_btn != -1) ::InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
         case WM_LBUTTONUP: {
+            const int pressed = st->pressed_btn;
+            st->pressed_btn = -1;
+            if (pressed == -1) return 0;
             float x = static_cast<float>(GET_X_LPARAM(lp)) / scale;
             float y = static_cast<float>(GET_Y_LPARAM(lp)) / scale;
             if (st->is_confirm) {
-                if (rect_contains(st->btn_yes, x, y)) { st->accepted = true; st->done = true; }
-                else if (rect_contains(st->btn_no, x, y)) { st->accepted = false; st->done = true; }
-            } else if (rect_contains(st->btn_ok, x, y)) {
+                if (pressed == 0 && rect_contains(st->btn_yes, x, y)) { st->accepted = true; st->done = true; }
+                else if (pressed == 1 && rect_contains(st->btn_no, x, y)) { st->accepted = false; st->done = true; }
+            } else if (pressed == 0 && rect_contains(st->btn_ok, x, y)) {
                 st->accepted = true;
                 st->done = true;
             }
+            if (!st->done) ::InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }
+        case WM_CAPTURECHANGED:
+        case WM_CANCELMODE:
+        case WM_KILLFOCUS:
+            if (st->pressed_btn != -1) {
+                st->pressed_btn = -1;
+                ::InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
         case WM_KEYDOWN: {
             if (wp == VK_ESCAPE) { st->accepted = false; st->done = true; return 0; }
             if (wp == VK_RETURN) {
@@ -291,7 +317,7 @@ bool run_notice_modal(
 
     const float min_w = is_confirm ? 380.0f : 360.0f;
     const float max_w = 480.0f;
-    auto t_fmt = rc.create_text_format(15.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+    auto t_fmt = rc.create_text_format(16.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
     auto m_fmt = rc.create_text_format(13.0f, DWRITE_FONT_WEIGHT_NORMAL);
     if (t_fmt) t_fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
     if (m_fmt) m_fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
@@ -375,6 +401,7 @@ struct SettingsState {
 
     int active_tab = 0; // 0=General, 1=Integration
     int hover_tab = -1;
+    int pressed_tab = -1;
     std::vector<D2D1_RECT_F> tab_rects;
 
     // Tab 0 (General) rects & scroll
@@ -388,6 +415,7 @@ struct SettingsState {
     D2D1_RECT_F confirm_cb_rect{};
     D2D1_RECT_F remember_cb_rect{};
     int hover_gen = -1;
+    int pressed_gen = -1;
     bool dragging_gen_thumb = false;
     float gen_thumb_offset = 0.0f;
 
@@ -400,12 +428,23 @@ struct SettingsState {
     D2D1_RECT_F int_thumb_rect{};
     int hover_row = -1;
     int hover_int_btn = -1; // 0=DefaultApps, 1=SelectAll, 2=DeselectAll, 3=Apply
+    int pressed_int_btn = -1;
+    int pressed_int_row = -1;
+    int pressed_int_col = -1; // 0=assoc, 1=open_with
     D2D1_RECT_F btn_default_apps{};
     D2D1_RECT_F btn_select_all{};
     D2D1_RECT_F btn_deselect_all{};
     D2D1_RECT_F btn_apply{};
     bool dragging_int_thumb = false;
     float int_thumb_offset = 0.0f;
+
+    void clear_press_state() noexcept {
+        pressed_tab = -1;
+        pressed_gen = -1;
+        pressed_int_btn = -1;
+        pressed_int_row = -1;
+        pressed_int_col = -1;
+    }
 
     bool tracking_leave = false;
     LPCWSTR cursor = IDC_ARROW;
@@ -463,7 +502,7 @@ struct SettingsState {
         ComPtr<ID2D1SolidColorBrush> pri_b, sec_b;
         rt.dc->CreateSolidColorBrush(p.text_primary, &pri_b);
         rt.dc->CreateSolidColorBrush(p.text_secondary, &sec_b);
-        auto title_fmt = rc->create_text_format(13.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+        auto title_fmt = rc->create_text_format(14.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
         auto help_fmt = rc->create_text_format(12.0f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
         if (help_fmt) help_fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
 
@@ -486,7 +525,8 @@ struct SettingsState {
 
             const float cy = (card.top + card.bottom) * 0.5f;
             out_combo = {card.right - 14.0f - 160.0f, cy - 15.0f, card.right - 14.0f, cy + 15.0f};
-            fluent::draw_combobox(rt.dc.Get(), *rc, icons, out_combo, combo_text, false, {.hovered = (hover_gen == id)}, p);
+            fluent::draw_combobox(rt.dc.Get(), *rc, icons, out_combo, combo_text, false,
+                                  {.hovered = (hover_gen == id), .pressed = (pressed_gen == id)}, p);
             y += card_h + 8.0f;
         };
 
@@ -584,11 +624,11 @@ struct SettingsState {
         const float c2_x = c1_x + col1_w;
         const float c3_x = c2_x + col2_w;
 
-        auto hdr_l = rc->create_text_format(12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-        auto hdr_c = rc->create_text_format(12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-        rt.dc->DrawTextW(L"File Type", 9, hdr_l.Get(), D2D1::RectF(c1_x, hdr.top, c2_x, hdr.bottom), pri_b.Get());
-        rt.dc->DrawTextW(L"Association", 11, hdr_c.Get(), D2D1::RectF(c2_x, hdr.top, c3_x, hdr.bottom), pri_b.Get());
-        rt.dc->DrawTextW(L"Open with", 9, hdr_c.Get(), D2D1::RectF(c3_x, hdr.top, c3_x + col2_w, hdr.bottom), pri_b.Get());
+        auto hdr_l = rc->create_text_format(12.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        auto hdr_c = rc->create_text_format(12.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        rt.dc->DrawTextW(L"File Type", 9, hdr_l.Get(), D2D1::RectF(c1_x, hdr.top, c2_x, hdr.bottom), sec_b.Get());
+        rt.dc->DrawTextW(L"Association", 11, hdr_c.Get(), D2D1::RectF(c2_x, hdr.top, c3_x, hdr.bottom), sec_b.Get());
+        rt.dc->DrawTextW(L"Open with", 9, hdr_c.Get(), D2D1::RectF(c3_x, hdr.top, c3_x + col2_w, hdr.bottom), sec_b.Get());
 
         int_body_rect = {table.left + 1.0f, hdr.bottom + 1.0f, table.right - 1.0f, table.bottom - 5.0f};
         const float row_h = 34.0f;
@@ -597,7 +637,7 @@ struct SettingsState {
         int_scroll_y = std::clamp(int_scroll_y, 0.0f, std::max(0.0f, int_content_h - vp_h));
 
         rt.dc->PushAxisAlignedClip(int_body_rect, D2D1_ANTIALIAS_MODE_ALIASED);
-        auto ext_fmt = rc->create_text_format(13.0f, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        auto ext_fmt = rc->create_text_format(13.0f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
 
         for (int i = 0; i < static_cast<int>(kSupportedExtensions.size()); ++i) {
             const float ry = int_body_rect.top + i * row_h - int_scroll_y;
@@ -633,10 +673,10 @@ struct SettingsState {
         btn_deselect_all = {btn_apply.left - 8.0f - 102.0f, by, btn_apply.left - 8.0f, by + action_h};
         btn_select_all = {btn_deselect_all.left - 8.0f - 90.0f, by, btn_deselect_all.left - 8.0f, by + action_h};
 
-        fluent::draw_button(rt.dc.Get(), *rc, btn_default_apps, L"Default Apps", ButtonVariant::Secondary, {.hovered = (hover_int_btn == 0)}, p);
-        fluent::draw_button(rt.dc.Get(), *rc, btn_select_all, L"Select All", ButtonVariant::Secondary, {.hovered = (hover_int_btn == 1)}, p);
-        fluent::draw_button(rt.dc.Get(), *rc, btn_deselect_all, L"Deselect All", ButtonVariant::Secondary, {.hovered = (hover_int_btn == 2)}, p);
-        fluent::draw_button(rt.dc.Get(), *rc, btn_apply, L"Apply", ButtonVariant::Primary, {.hovered = (hover_int_btn == 3)}, p);
+        fluent::draw_button(rt.dc.Get(), *rc, btn_default_apps, L"Default Apps", ButtonVariant::Secondary, {.hovered = (hover_int_btn == 0), .pressed = (pressed_int_btn == 0)}, p);
+        fluent::draw_button(rt.dc.Get(), *rc, btn_select_all, L"Select All", ButtonVariant::Secondary, {.hovered = (hover_int_btn == 1), .pressed = (pressed_int_btn == 1)}, p);
+        fluent::draw_button(rt.dc.Get(), *rc, btn_deselect_all, L"Deselect All", ButtonVariant::Secondary, {.hovered = (hover_int_btn == 2), .pressed = (pressed_int_btn == 2)}, p);
+        fluent::draw_button(rt.dc.Get(), *rc, btn_apply, L"Apply", ButtonVariant::Primary, {.hovered = (hover_int_btn == 3), .pressed = (pressed_int_btn == 3)}, p);
     }
 
     void open_theme_dropdown() {
@@ -715,12 +755,16 @@ LRESULT CALLBACK settings_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             break;
         case WM_CAPTURECHANGED:
         case WM_CANCELMODE:
-            if (st->dragging_int_thumb || st->dragging_gen_thumb) {
+        case WM_KILLFOCUS: {
+            const bool had_press = (st->pressed_tab != -1 || st->pressed_gen != -1 || st->pressed_int_btn != -1 || st->pressed_int_row != -1);
+            if (st->dragging_int_thumb || st->dragging_gen_thumb || had_press) {
                 st->dragging_int_thumb = false;
                 st->dragging_gen_thumb = false;
+                st->clear_press_state();
                 ::InvalidateRect(hwnd, nullptr, FALSE);
             }
             return 0;
+        }
         case WM_PAINT: {
             PAINTSTRUCT ps{};
             ::BeginPaint(hwnd, &ps);
@@ -848,6 +892,8 @@ LRESULT CALLBACK settings_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_LBUTTONDOWN: {
             float x = static_cast<float>(GET_X_LPARAM(lp)) / scale;
             float y = static_cast<float>(GET_Y_LPARAM(lp)) / scale;
+            st->clear_press_state();
+
             if (st->active_tab == 0 && rect_contains(st->gen_thumb_rect, x, y)) {
                 st->dragging_gen_thumb = true;
                 st->gen_thumb_offset = y - st->gen_thumb_rect.top;
@@ -860,6 +906,41 @@ LRESULT CALLBACK settings_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 ::SetCapture(hwnd);
                 return 0;
             }
+
+            for (int i = 0; i < static_cast<int>(st->tab_rects.size()); ++i) {
+                if (rect_contains(st->tab_rects[i], x, y)) {
+                    st->pressed_tab = i;
+                    return 0;
+                }
+            }
+
+            if (st->active_tab == 0) {
+                if (rect_contains(st->gen_view_rect, x, y)) {
+                    if (rect_contains(st->theme_combo_rect, x, y)) st->pressed_gen = 0;
+                    else if (rect_contains(st->wheel_combo_rect, x, y)) st->pressed_gen = 1;
+                    else if (rect_contains(st->loop_cb_rect, x, y)) st->pressed_gen = 2;
+                    else if (rect_contains(st->confirm_cb_rect, x, y)) st->pressed_gen = 3;
+                    else if (rect_contains(st->remember_cb_rect, x, y)) st->pressed_gen = 4;
+                    if (st->pressed_gen != -1) ::InvalidateRect(hwnd, nullptr, FALSE);
+                }
+            } else {
+                if (rect_contains(st->int_body_rect, x, y) && x < st->int_body_rect.right - 10.0f) {
+                    int idx = static_cast<int>((y - st->int_body_rect.top + st->int_scroll_y) / 34.0f);
+                    if (idx >= 0 && idx < static_cast<int>(kSupportedExtensions.size())) {
+                        const float tw = (st->int_body_rect.right - st->int_body_rect.left) - 34.0f;
+                        const float c2_x = st->int_body_rect.left + 13.0f + tw * 0.50f;
+                        const float c3_x = c2_x + tw * 0.25f;
+                        if (x >= c2_x && x < c3_x) { st->pressed_int_row = idx; st->pressed_int_col = 0; }
+                        else if (x >= c3_x) { st->pressed_int_row = idx; st->pressed_int_col = 1; }
+                    }
+                } else {
+                    if (rect_contains(st->btn_default_apps, x, y)) st->pressed_int_btn = 0;
+                    else if (rect_contains(st->btn_select_all, x, y)) st->pressed_int_btn = 1;
+                    else if (rect_contains(st->btn_deselect_all, x, y)) st->pressed_int_btn = 2;
+                    else if (rect_contains(st->btn_apply, x, y)) st->pressed_int_btn = 3;
+                    if (st->pressed_int_btn != -1) ::InvalidateRect(hwnd, nullptr, FALSE);
+                }
+            }
             return 0;
         }
         case WM_LBUTTONUP: {
@@ -870,40 +951,64 @@ LRESULT CALLBACK settings_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 ::InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             }
+
+            // Require a matching WM_LBUTTONDOWN on this Settings dialog so an orphan WM_LBUTTONUP
+            // (e.g. after dismissing or selecting from an overlapping dropdown popup) never clicks through.
+            const int p_tab = st->pressed_tab;
+            const int p_gen = st->pressed_gen;
+            const int p_btn = st->pressed_int_btn;
+            const int p_row = st->pressed_int_row;
+            const int p_col = st->pressed_int_col;
+            st->clear_press_state();
+            if (p_tab == -1 && p_gen == -1 && p_btn == -1 && p_row == -1) {
+                return 0;
+            }
+
             float x = static_cast<float>(GET_X_LPARAM(lp)) / scale;
             float y = static_cast<float>(GET_Y_LPARAM(lp)) / scale;
 
-            for (int i = 0; i < static_cast<int>(st->tab_rects.size()); ++i) {
-                if (rect_contains(st->tab_rects[i], x, y)) {
-                    st->active_tab = i;
-                    ::InvalidateRect(hwnd, nullptr, FALSE);
-                    return 0;
-                }
+            if (p_tab >= 0 && p_tab < static_cast<int>(st->tab_rects.size()) &&
+                rect_contains(st->tab_rects[static_cast<size_t>(p_tab)], x, y)) {
+                st->active_tab = p_tab;
+                ::InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
             }
 
-            if (st->active_tab == 0) {
+            if (st->active_tab == 0 && p_gen >= 0) {
                 if (rect_contains(st->gen_view_rect, x, y)) {
-                    if (rect_contains(st->theme_combo_rect, x, y)) { st->open_theme_dropdown(); return 0; }
-                    if (rect_contains(st->wheel_combo_rect, x, y)) { st->open_wheel_dropdown(); return 0; }
-                    if (rect_contains(st->loop_cb_rect, x, y)) { st->settings->set_loop_navigation(!st->settings->loop_navigation()); ::InvalidateRect(hwnd, nullptr, FALSE); return 0; }
-                    if (rect_contains(st->confirm_cb_rect, x, y)) { st->settings->set_confirm_delete(!st->settings->confirm_delete()); ::InvalidateRect(hwnd, nullptr, FALSE); return 0; }
-                    if (rect_contains(st->remember_cb_rect, x, y)) { st->settings->set_remember_window_state(!st->settings->remember_window_state()); ::InvalidateRect(hwnd, nullptr, FALSE); return 0; }
+                    if (p_gen == 0 && rect_contains(st->theme_combo_rect, x, y)) {
+                        ::InvalidateRect(hwnd, nullptr, FALSE);
+                        st->open_theme_dropdown();
+                        return 0;
+                    }
+                    if (p_gen == 1 && rect_contains(st->wheel_combo_rect, x, y)) {
+                        ::InvalidateRect(hwnd, nullptr, FALSE);
+                        st->open_wheel_dropdown();
+                        return 0;
+                    }
+                    if (p_gen == 2 && rect_contains(st->loop_cb_rect, x, y)) { st->settings->set_loop_navigation(!st->settings->loop_navigation()); ::InvalidateRect(hwnd, nullptr, FALSE); return 0; }
+                    if (p_gen == 3 && rect_contains(st->confirm_cb_rect, x, y)) { st->settings->set_confirm_delete(!st->settings->confirm_delete()); ::InvalidateRect(hwnd, nullptr, FALSE); return 0; }
+                    if (p_gen == 4 && rect_contains(st->remember_cb_rect, x, y)) { st->settings->set_remember_window_state(!st->settings->remember_window_state()); ::InvalidateRect(hwnd, nullptr, FALSE); return 0; }
                 }
-            } else {
-                if (rect_contains(st->int_body_rect, x, y) && x < st->int_body_rect.right - 10.0f) {
+                ::InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+
+            if (st->active_tab == 1) {
+                if (p_row >= 0 && rect_contains(st->int_body_rect, x, y) && x < st->int_body_rect.right - 10.0f) {
                     int idx = static_cast<int>((y - st->int_body_rect.top + st->int_scroll_y) / 34.0f);
-                    if (idx >= 0 && idx < static_cast<int>(kSupportedExtensions.size())) {
+                    if (idx == p_row && idx < static_cast<int>(kSupportedExtensions.size())) {
                         const float tw = (st->int_body_rect.right - st->int_body_rect.left) - 34.0f;
                         const float c2_x = st->int_body_rect.left + 13.0f + tw * 0.50f;
                         const float c3_x = c2_x + tw * 0.25f;
                         std::wstring ext(kSupportedExtensions[idx]);
-                        if (x >= c2_x && x < c3_x) {
+                        if (p_col == 0 && x >= c2_x && x < c3_x) {
                             if (st->assoc_checked.contains(ext)) st->assoc_checked.erase(ext);
                             else st->assoc_checked.insert(ext);
                             ::InvalidateRect(hwnd, nullptr, FALSE);
                             return 0;
                         }
-                        if (x >= c3_x) {
+                        if (p_col == 1 && x >= c3_x) {
                             if (st->ow_checked.contains(ext)) st->ow_checked.erase(ext);
                             else st->ow_checked.insert(ext);
                             ::InvalidateRect(hwnd, nullptr, FALSE);
@@ -911,28 +1016,31 @@ LRESULT CALLBACK settings_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                         }
                     }
                 }
-                if (rect_contains(st->btn_default_apps, x, y)) {
+                if (p_btn == 0 && rect_contains(st->btn_default_apps, x, y)) {
+                    ::InvalidateRect(hwnd, nullptr, FALSE);
                     if (!win32::FileAssociationManager::open_windows_default_apps()) {
                         show_notice_dialog(hwnd, *st->rc, *st->theme_mgr, L"Default Apps",
                                            L"Could not open Windows Default Apps settings.", true);
                     }
                     return 0;
                 }
-                if (rect_contains(st->btn_select_all, x, y)) {
+                if (p_btn == 1 && rect_contains(st->btn_select_all, x, y)) {
                     for (auto e : kSupportedExtensions) { st->assoc_checked.insert(std::wstring(e)); st->ow_checked.insert(std::wstring(e)); }
                     ::InvalidateRect(hwnd, nullptr, FALSE);
                     return 0;
                 }
-                if (rect_contains(st->btn_deselect_all, x, y)) {
+                if (p_btn == 2 && rect_contains(st->btn_deselect_all, x, y)) {
                     st->assoc_checked.clear();
                     st->ow_checked.clear();
                     ::InvalidateRect(hwnd, nullptr, FALSE);
                     return 0;
                 }
-                if (rect_contains(st->btn_apply, x, y)) {
+                if (p_btn == 3 && rect_contains(st->btn_apply, x, y)) {
+                    ::InvalidateRect(hwnd, nullptr, FALSE);
                     st->apply_integration();
                     return 0;
                 }
+                ::InvalidateRect(hwnd, nullptr, FALSE);
             }
             return 0;
         }

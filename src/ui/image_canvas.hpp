@@ -15,9 +15,12 @@
 namespace viewra::ui {
 
 // GPU-accelerated Direct2D 1.3 image viewport with inertial log-space zoom, sub-pixel pan,
-// O(1) GPU matrix visual rotation, nearest-neighbor >=400% mode, and off-UI-thread pre-decoded animations.
+// O(1) GPU matrix visual rotation, high-quality cubic resampling at all zoom levels,
+// and off-UI-thread pre-decoded animations.
 class ImageCanvas {
 public:
+    [[nodiscard]] static D2D1_INTERPOLATION_MODE select_interpolation_mode(float zoom, bool interacting) noexcept;
+
     void set_bounds(D2D1_RECT_F rect);
     [[nodiscard]] D2D1_RECT_F bounds() const noexcept { return bounds_; }
 

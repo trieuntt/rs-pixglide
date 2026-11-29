@@ -238,6 +238,16 @@ ComPtr<ID2D1Bitmap1> ImageCanvas::create_gpu_preview_bitmap(const RenderContext&
     return preview;
 }
 
+D2D1_INTERPOLATION_MODE ImageCanvas::select_interpolation_mode(float zoom, bool interacting) noexcept {
+    // Keep fast GPU linear filtering during active inertial zoom/pan for 120-144Hz zero-jitter motion,
+    // then settle into High-Quality Cubic across ALL zoom levels (both downscaling and 400%-2000%
+    // magnification) so photos stay smooth and detailed like IrfanView instead of blocky nearest-neighbor.
+    if (interacting) {
+        return D2D1_INTERPOLATION_MODE_LINEAR;
+    }
+    return D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC;
+}
+
 void ImageCanvas::paint(ID2D1DeviceContext5* dc, const ThemePalette& palette) {
     if (!dc) return;
     ComPtr<ID2D1SolidColorBrush> bg;
@@ -259,18 +269,7 @@ void ImageCanvas::paint(ID2D1DeviceContext5* dc, const ThemePalette& palette) {
     const float dw = eff_w * z;
     const float dh = eff_h * z;
 
-    // Avoid Direct2D HIGH_QUALITY_CUBIC dynamic kernel-width transitions and fractional source-rect
-    // texel quantization during zoom/pan (which cause visible jitter and off-center shift).
-    D2D1_INTERPOLATION_MODE mode = D2D1_INTERPOLATION_MODE_LINEAR;
-    if (camera_.is_pixel_sharp()) {
-        mode = D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR;
-    } else if (camera_.is_animating() || panning_) {
-        mode = D2D1_INTERPOLATION_MODE_LINEAR;
-    } else if (z < 0.999f) {
-        mode = D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC;
-    } else {
-        mode = D2D1_INTERPOLATION_MODE_CUBIC;
-    }
+    const D2D1_INTERPOLATION_MODE mode = select_interpolation_mode(z, camera_.is_animating() || panning_);
 
     if (visual_rot_steps_ == 0) {
         // Always draw with full-bitmap source rect; hardware scissor via PushAxisAlignedClip clips
