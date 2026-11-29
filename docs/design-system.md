@@ -75,6 +75,8 @@ Calibrated to avoid dark-mode white halation on 1080p LCDs and keep subtle, neut
   - Outer `2 px` `accent` ring offset `2 px` outside the control, displayed only during keyboard focus navigation.
 - **Active Tab Indicator:**
   - Centered `3 px` tall rounded `accent` pill (`10 px` horizontal inset) beneath `text_primary` `SemiBold` label.
+- **Checkbox (`draw_checkbox`):**
+  - Compact desktop `16 × 16 px` box (`3.5 px` corner radius, `8 px` gap to `13 px` label) so `IconId::Check` renders 1:1 on the exact optical grid (`16 / 20 / 24 / 32 px` across `100%–200%` DPI).
 
 ---
 

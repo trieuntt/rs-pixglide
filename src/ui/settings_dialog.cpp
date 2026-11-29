@@ -427,6 +427,7 @@ struct SettingsState {
     D2D1_RECT_F int_body_rect{};
     D2D1_RECT_F int_thumb_rect{};
     int hover_row = -1;
+    int hover_int_col = -1; // 0=assoc checkbox, 1=open_with checkbox
     int hover_int_btn = -1; // 0=DefaultApps, 1=SelectAll, 2=DeselectAll, 3=Apply
     int pressed_int_btn = -1;
     int pressed_int_row = -1;
@@ -437,6 +438,24 @@ struct SettingsState {
     D2D1_RECT_F btn_apply{};
     bool dragging_int_thumb = false;
     float int_thumb_offset = 0.0f;
+
+    D2D1_RECT_F integration_checkbox_rect(int row, int col) const noexcept {
+        const float tw = (int_body_rect.right - int_body_rect.left) - 34.0f;
+        const float col2_w = tw * 0.25f;
+        const float c2_x = int_body_rect.left + 13.0f + tw * 0.50f;
+        const float c3_x = c2_x + col2_w;
+        const float cell_l = (col == 0) ? c2_x : c3_x;
+        const float cx = cell_l + col2_w * 0.5f;
+        const float cy = int_body_rect.top + static_cast<float>(row) * 34.0f - int_scroll_y + 17.0f;
+        return {cx - 8.0f, cy - 8.0f, cx + 8.0f, cy + 8.0f};
+    }
+
+    int hit_test_integration_checkbox(int row, float x, float y) const noexcept {
+        if (row < 0 || row >= static_cast<int>(kSupportedExtensions.size())) return -1;
+        if (rect_contains(integration_checkbox_rect(row, 0), x, y)) return 0;
+        if (rect_contains(integration_checkbox_rect(row, 1), x, y)) return 1;
+        return -1;
+    }
 
     void clear_press_state() noexcept {
         pressed_tab = -1;
@@ -656,9 +675,9 @@ struct SettingsState {
                              D2D1::RectF(c1_x, ry, c2_x, ry + row_h), pri_b.Get());
 
             fluent::draw_checkbox(rt.dc.Get(), *rc, icons, D2D1::RectF(c2_x, ry, c3_x, ry + row_h), L"",
-                                  {.checked = assoc_checked.contains(ext)}, p);
+                                  {.hovered = (i == hover_row && hover_int_col == 0), .checked = assoc_checked.contains(ext)}, p);
             fluent::draw_checkbox(rt.dc.Get(), *rc, icons, D2D1::RectF(c3_x, ry, c3_x + col2_w, ry + row_h), L"",
-                                  {.checked = ow_checked.contains(ext)}, p);
+                                  {.hovered = (i == hover_row && hover_int_col == 1), .checked = ow_checked.contains(ext)}, p);
         }
 
         fluent::draw_scrollbar_v(
@@ -722,7 +741,9 @@ struct SettingsState {
                                L"Cleared all Windows file associations and Open with entries.");
         } else {
             std::wstring msg = L"Applied " + std::to_wstring(saved_a.size()) +
-                               L" Association(s) and " + std::to_wstring(saved_ow.size()) + L" Open with entry(ies).";
+                               (saved_a.size() == 1 ? L" file association and " : L" file associations and ") +
+                               std::to_wstring(saved_ow.size()) +
+                               (saved_ow.size() == 1 ? L" Open with entry." : L" Open with entries.");
             auto overridden = file_assoc->get_extensions_overridden_by_user_choice(saved_a);
             if (!overridden.empty()) {
                 std::wstring list;
@@ -860,18 +881,26 @@ LRESULT CALLBACK settings_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 if (ng >= 0) pointer = true;
             } else {
                 int nr = -1;
+                int nc = -1;
                 if (rect_contains(st->int_body_rect, x, y) && x < st->int_body_rect.right - 10.0f) {
                     int idx = static_cast<int>((y - st->int_body_rect.top + st->int_scroll_y) / 34.0f);
-                    if (idx >= 0 && idx < static_cast<int>(kSupportedExtensions.size())) nr = idx;
+                    if (idx >= 0 && idx < static_cast<int>(kSupportedExtensions.size())) {
+                        nr = idx;
+                        nc = st->hit_test_integration_checkbox(idx, x, y);
+                    }
                 }
-                if (nr != st->hover_row) { st->hover_row = nr; dirty = true; }
+                if (nr != st->hover_row || nc != st->hover_int_col) {
+                    st->hover_row = nr;
+                    st->hover_int_col = nc;
+                    dirty = true;
+                }
                 int nb = -1;
                 if (rect_contains(st->btn_default_apps, x, y)) nb = 0;
                 else if (rect_contains(st->btn_select_all, x, y)) nb = 1;
                 else if (rect_contains(st->btn_deselect_all, x, y)) nb = 2;
                 else if (rect_contains(st->btn_apply, x, y)) nb = 3;
                 if (nb != st->hover_int_btn) { st->hover_int_btn = nb; dirty = true; }
-                if (nr >= 0 || nb >= 0) pointer = true;
+                if (nc >= 0 || nb >= 0) pointer = true;
             }
 
             if (dirty) ::InvalidateRect(hwnd, nullptr, FALSE);
@@ -881,10 +910,11 @@ LRESULT CALLBACK settings_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         case WM_MOUSELEAVE:
             st->tracking_leave = false;
-            if (st->hover_tab != -1 || st->hover_gen != -1 || st->hover_row != -1 || st->hover_int_btn != -1) {
+            if (st->hover_tab != -1 || st->hover_gen != -1 || st->hover_row != -1 || st->hover_int_col != -1 || st->hover_int_btn != -1) {
                 st->hover_tab = -1;
                 st->hover_gen = -1;
                 st->hover_row = -1;
+                st->hover_int_col = -1;
                 st->hover_int_btn = -1;
                 ::InvalidateRect(hwnd, nullptr, FALSE);
             }
@@ -926,12 +956,10 @@ LRESULT CALLBACK settings_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             } else {
                 if (rect_contains(st->int_body_rect, x, y) && x < st->int_body_rect.right - 10.0f) {
                     int idx = static_cast<int>((y - st->int_body_rect.top + st->int_scroll_y) / 34.0f);
-                    if (idx >= 0 && idx < static_cast<int>(kSupportedExtensions.size())) {
-                        const float tw = (st->int_body_rect.right - st->int_body_rect.left) - 34.0f;
-                        const float c2_x = st->int_body_rect.left + 13.0f + tw * 0.50f;
-                        const float c3_x = c2_x + tw * 0.25f;
-                        if (x >= c2_x && x < c3_x) { st->pressed_int_row = idx; st->pressed_int_col = 0; }
-                        else if (x >= c3_x) { st->pressed_int_row = idx; st->pressed_int_col = 1; }
+                    int col = st->hit_test_integration_checkbox(idx, x, y);
+                    if (col >= 0) {
+                        st->pressed_int_row = idx;
+                        st->pressed_int_col = col;
                     }
                 } else {
                     if (rect_contains(st->btn_default_apps, x, y)) st->pressed_int_btn = 0;
@@ -997,18 +1025,16 @@ LRESULT CALLBACK settings_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (st->active_tab == 1) {
                 if (p_row >= 0 && rect_contains(st->int_body_rect, x, y) && x < st->int_body_rect.right - 10.0f) {
                     int idx = static_cast<int>((y - st->int_body_rect.top + st->int_scroll_y) / 34.0f);
-                    if (idx == p_row && idx < static_cast<int>(kSupportedExtensions.size())) {
-                        const float tw = (st->int_body_rect.right - st->int_body_rect.left) - 34.0f;
-                        const float c2_x = st->int_body_rect.left + 13.0f + tw * 0.50f;
-                        const float c3_x = c2_x + tw * 0.25f;
+                    int col = st->hit_test_integration_checkbox(idx, x, y);
+                    if (idx == p_row && col == p_col) {
                         std::wstring ext(kSupportedExtensions[idx]);
-                        if (p_col == 0 && x >= c2_x && x < c3_x) {
+                        if (col == 0) {
                             if (st->assoc_checked.contains(ext)) st->assoc_checked.erase(ext);
                             else st->assoc_checked.insert(ext);
                             ::InvalidateRect(hwnd, nullptr, FALSE);
                             return 0;
                         }
-                        if (p_col == 1 && x >= c3_x) {
+                        if (col == 1) {
                             if (st->ow_checked.contains(ext)) st->ow_checked.erase(ext);
                             else st->ow_checked.insert(ext);
                             ::InvalidateRect(hwnd, nullptr, FALSE);

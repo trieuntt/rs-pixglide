@@ -1011,7 +1011,7 @@ std::wstring MainWindow::toolbar_tooltip(int id) const {
         case BtnRotateLeft: return L"Rotate Left (Shift+R)";
         case BtnRotateRight: return L"Rotate Right (R)";
         case BtnEdit: return L"Edit & Tools";
-        case BtnExplorer: return L"Show in folder";
+        case BtnExplorer: return L"Show in File Explorer";
         case BtnDelete: return L"Move to Recycle Bin (Delete)";
         case BtnInfo: return L"Image Properties (I)";
         case BtnFullscreen: return L"Toggle Fullscreen (F11)";
@@ -1087,7 +1087,7 @@ void MainWindow::open_image(const std::filesystem::path& path) {
     auto target = std::filesystem::weakly_canonical(path, ec);
     if (ec) target = path;
     if (!std::filesystem::is_regular_file(target, ec)) {
-        show_toast(L"Image file not found.");
+        show_toast(L"File not found");
         return;
     }
 
@@ -1151,7 +1151,7 @@ void MainWindow::on_image_load_failed_ui(std::filesystem::path path, std::string
     canvas_.clear();
     info_panel_.set_metadata(std::nullopt);
     invalidate();
-    show_toast(error.empty() ? L"Failed to load image." : win32::utf8_to_wide(error), 3200);
+    show_toast(error.empty() ? L"Failed to load image" : win32::utf8_to_wide(error), 3200);
 }
 
 void MainWindow::on_rotation_saved_ui(std::filesystem::path path, bool ok, std::string message) {
@@ -1177,13 +1177,13 @@ void MainWindow::navigate_step(int step) {
     int next = current_index_ + step;
     if (next < 0) {
         if (!settings_.loop_navigation()) {
-            show_toast(L"This is the first image; no previous images.");
+            show_toast(L"First image in folder");
             return;
         }
         next = total - 1;
     } else if (next >= total) {
         if (!settings_.loop_navigation()) {
-            show_toast(L"This is the last image; no more images.");
+            show_toast(L"Last image in folder");
             return;
         }
         next = 0;
@@ -1195,7 +1195,7 @@ void MainWindow::navigate_step(int step) {
 void MainWindow::navigate_first() {
     if (image_list_.empty()) return;
     if (current_index_ == 0) {
-        show_toast(L"This is the first image; no previous images.");
+        show_toast(L"First image in folder");
         return;
     }
     current_index_ = 0;
@@ -1206,7 +1206,7 @@ void MainWindow::navigate_last() {
     if (image_list_.empty()) return;
     int last = static_cast<int>(image_list_.size()) - 1;
     if (current_index_ == last) {
-        show_toast(L"This is the last image; no more images.");
+        show_toast(L"Last image in folder");
         return;
     }
     current_index_ = last;
@@ -1261,7 +1261,7 @@ bool MainWindow::prompt_save_as_buffer(const ImageBuffer& buf, const std::wstrin
             current_index_ = static_cast<int>(std::distance(image_list_.begin(), it));
         }
     }
-    show_toast(toast_prefix + L" \"" + dest->filename().wstring() + L"\".");
+    show_toast(toast_prefix + L" \"" + dest->filename().wstring() + L"\"");
     return true;
 }
 
@@ -1286,7 +1286,7 @@ void MainWindow::apply_saved_buffer_to_current(const ImageBuffer& buf, const std
 bool MainWindow::commit_edited_buffer(const ImageBuffer& edited, bool save_as, const std::wstring& action_label) {
     if (edited.empty()) return false;
     if (save_as || !current_path_.has_value()) {
-        return prompt_save_as_buffer(edited, action_label + L" & saved as");
+        return prompt_save_as_buffer(edited, action_label + L" and saved as");
     }
     HCURSOR prev_cur = ::SetCursor(::LoadCursorW(nullptr, IDC_WAIT));
     cache_manager_.flush_pending_saves(true);
@@ -1297,7 +1297,12 @@ bool MainWindow::commit_edited_buffer(const ImageBuffer& edited, bool save_as, c
         return false;
     }
     apply_saved_buffer_to_current(edited, *current_path_);
-    show_toast(action_label + L" to " + std::to_wstring(edited.width) + L" × " + std::to_wstring(edited.height) + L" px.");
+    const std::wstring dims = std::to_wstring(edited.width) + L" × " + std::to_wstring(edited.height) + L" px";
+    if (action_label == L"Transformed") {
+        show_toast(L"Transform saved (" + dims + L")");
+    } else {
+        show_toast(action_label + L" to " + dims);
+    }
     return true;
 }
 
@@ -1320,7 +1325,7 @@ void MainWindow::open_edit_menu() {
         ::ClientToScreen(hwnd_, &anchor);
 
         std::vector<PopupMenuItem> items = {
-            {L"Save as...", IconId::SaveAs, true, true, false},
+            {L"Save As...", IconId::SaveAs, true, true, false},
             {L"Resize...", IconId::Resize, true, true, false},
             {L"Crop...", IconId::Crop, true, true, false},
             {L"Transform...", IconId::Transform, true, true, false},
@@ -1354,7 +1359,7 @@ void MainWindow::open_resize_dialog() {
 
     auto [allow_ow, reason] = current_path_.has_value()
                                   ? can_overwrite_in_place(*current_path_)
-                                  : std::make_pair(false, std::string("Clipboard image has no source file; use Save As."));
+                                  : std::make_pair(false, std::string("Clipboard image — use Save As"));
     auto res = show_resize_dialog(hwnd_, rc_, theme_mgr_, orig_w, orig_h, allow_ow, win32::utf8_to_wide(reason));
     if (res.mode != EditSaveMode::Cancelled) {
         HCURSOR prev_cur = ::SetCursor(::LoadCursorW(nullptr, IDC_WAIT));
@@ -1393,7 +1398,7 @@ void MainWindow::open_crop_dialog() {
 
     auto [allow_ow, reason] = current_path_.has_value()
                                   ? can_overwrite_in_place(*current_path_)
-                                  : std::make_pair(false, std::string("Clipboard image has no source file; use Save As."));
+                                  : std::make_pair(false, std::string("Clipboard image — use Save As"));
     auto rebuild = [this]() { return canvas_.create_gpu_preview_bitmap(rc_, 1920); };
     auto res = show_crop_dialog(hwnd_, rc_, theme_mgr_, orig_w, orig_h, std::move(preview), rebuild, allow_ow, win32::utf8_to_wide(reason));
     if (res.mode != EditSaveMode::Cancelled) {
@@ -1433,7 +1438,7 @@ void MainWindow::open_transform_dialog() {
 
     auto [allow_ow, reason] = current_path_.has_value()
                                   ? can_overwrite_in_place(*current_path_)
-                                  : std::make_pair(false, std::string("Clipboard image has no source file; use Save As."));
+                                  : std::make_pair(false, std::string("Clipboard image — use Save As"));
     auto rebuild = [this]() { return canvas_.create_gpu_preview_bitmap(rc_, 1920); };
     auto res = show_transform_dialog(hwnd_, rc_, theme_mgr_, orig_w, orig_h, std::move(preview), rebuild, allow_ow, win32::utf8_to_wide(reason));
     if (res.mode != EditSaveMode::Cancelled) {
@@ -1464,14 +1469,14 @@ void MainWindow::open_settings_dialog() {
 void MainWindow::copy_action() {
     if (info_panel_.is_visible() && info_panel_.has_selected_text()) {
         if (win32::copy_text_to_clipboard(hwnd_, info_panel_.selected_text())) {
-            show_toast(L"Copied text to clipboard.");
+            show_toast(L"Text copied to clipboard");
         }
         return;
     }
     if (canvas_.has_image()) {
         auto buf = canvas_.capture_current_buffer(rt_.dc.Get(), rc_);
         if (!buf.empty() && win32::copy_image_to_clipboard(hwnd_, buf)) {
-            show_toast(L"Copied image to clipboard.");
+            show_toast(L"Image copied to clipboard");
         }
     }
 }
@@ -1483,7 +1488,7 @@ void MainWindow::paste_from_clipboard() {
         return;
     }
     if (clip.image.empty()) {
-        show_toast(L"No image in clipboard.");
+        show_toast(L"No image in clipboard");
         return;
     }
 
@@ -1513,7 +1518,7 @@ void MainWindow::paste_from_clipboard() {
     canvas_.set_image(rt_.dc.Get(), rc_, clip.image, true, /*keep_cpu_backup=*/true);
     info_panel_.set_metadata(current_meta_);
     invalidate();
-    show_toast(L"Pasted image from clipboard.");
+    show_toast(L"Image pasted from clipboard");
 }
 
 void MainWindow::delete_current_image() {
@@ -1532,11 +1537,11 @@ void MainWindow::delete_current_image() {
     cache_manager_.cancel_active_load();
     cache_manager_.invalidate(target);
     if (!cache_manager_.wait_for_save(target, 3000)) {
-        show_toast(L"\"" + target.filename().wstring() + L"\" is still being saved; try again shortly.", 3000);
+        show_toast(L"Saving \"" + target.filename().wstring() + L"\" — try again shortly", 3000);
         return;
     }
     if (!win32::move_to_recycle_bin(target)) {
-        show_toast(L"Could not move \"" + target.filename().wstring() + L"\" to the Recycle Bin.", 3000);
+        show_toast(L"Failed to move \"" + target.filename().wstring() + L"\" to Recycle Bin", 3000);
         return;
     }
 
@@ -1549,13 +1554,13 @@ void MainWindow::delete_current_image() {
         current_index_ = static_cast<int>(image_list_.size()) - 1;
     }
     load_current_index();
-    show_toast(L"Moved \"" + target.filename().wstring() + L"\" to Recycle Bin.");
+    show_toast(L"Moved \"" + target.filename().wstring() + L"\" to Recycle Bin");
 }
 
 void MainWindow::show_in_explorer() {
     if (current_path_.has_value()) {
         if (!win32::show_in_explorer(*current_path_)) {
-            show_toast(L"Could not open Explorer.");
+            show_toast(L"Failed to open File Explorer");
         }
     }
 }

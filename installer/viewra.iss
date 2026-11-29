@@ -6,7 +6,7 @@
 ;   - Modern Windows 10/11 Fluent HiDPI wizard (dynamic Dark/Light in Inno 7)
 ;   - Optional Desktop & Start Menu shortcuts
 ;   - Optional Windows File Associations (Default Apps / Capabilities) &
-;     Explorer "Open with" menu integration for all 14 supported image formats
+;     Explorer "Open with" menu integration for all 25 supported image formats
 ;   - In-place upgrade compatible with earlier Viewra releases (shared AppId)
 ;   - Safe upgrade (auto-closes running Viewra.exe) & clean uninstall
 ;
@@ -55,9 +55,12 @@ VersionInfoDescription={#MyAppName} Setup
 VersionInfoProductName={#MyAppName}
 VersionInfoProductVersion={#MyAppVersion}.0
 
-; Install mode: defaults to Per-User (no admin UAC), lets user choose Per-User or All-Users
+; Install mode: always ask on startup (Current User without UAC vs All Users with UAC).
+; UsePreviousPrivileges=no prevents an existing HKLM/HKCU install from silently skipping
+; the "Select Setup Install Mode" dialog and forcing UAC immediately on launch.
 PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog
+PrivilegesRequiredOverridesAllowed=dialog commandline
+UsePreviousPrivileges=no
 
 ; Automatic install directory:
 ;   - Per-User  -> %LOCALAPPDATA%\Programs\Viewra

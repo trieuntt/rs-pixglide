@@ -184,7 +184,7 @@ bool write_file_atomic(
         if (hTmp != INVALID_HANDLE_VALUE) break;
     }
     if (hTmp == INVALID_HANDLE_VALUE) {
-        error = "Could not create temporary file for atomic save.";
+        error = "Failed to create temporary save file";
         return false;
     }
 
@@ -204,7 +204,7 @@ bool write_file_atomic(
 
     if (!write_ok) {
         ::DeleteFileW(tmp_path.c_str());
-        error = "Failed writing image bytes to disk.";
+        error = "Failed to write image to disk";
         return false;
     }
 
@@ -241,7 +241,7 @@ bool write_file_atomic(
 
     if (!replaced) {
         ::DeleteFileW(tmp_path.c_str());
-        error = "Could not replace destination file atomically.";
+        error = "Failed to replace destination file";
         return false;
     }
     return true;
@@ -272,7 +272,7 @@ LoadedImage load_image_sync(const std::filesystem::path& path) {
 
     std::error_code ec;
     if (!std::filesystem::exists(path, ec)) {
-        out.error = "File does not exist.";
+        out.error = "File not found";
         return out;
     }
 
@@ -280,7 +280,7 @@ LoadedImage load_image_sync(const std::filesystem::path& path) {
     uint64_t file_size = 0;
     int64_t mtime = 0;
     if (!read_file_all_bytes(path, bytes, file_size, mtime)) {
-        out.error = "Unable to read image file from disk.";
+        out.error = "Unable to read image file";
         return out;
     }
 
@@ -453,34 +453,36 @@ std::vector<AnimationFrame> decode_animation_frames(
 std::pair<bool, std::string> can_overwrite_in_place(const std::filesystem::path& path) {
     std::error_code ec;
     if (!std::filesystem::exists(path, ec)) {
-        return {false, "File does not exist."};
+        return {false, "File not found"};
     }
     if (!is_file_writable(path)) {
-        return {false, "File is read-only."};
+        return {false, "Read-only file — use Save As"};
     }
     const std::wstring lower_ext = to_lower_ascii(path.extension().wstring());
     if (lower_ext == L".svg") {
-        return {false, "Vector .SVG files cannot be overwritten as raster pixels."};
+        return {false, "SVG is a vector format — use Save As"};
     }
     if (!is_writable_overwrite_extension(lower_ext)) {
-        return {false, "Direct overwrite is not supported for " + upper_ext_str(path) + "; use Save As."};
+        std::string fmt = upper_ext_str(path);
+        if (!fmt.empty() && fmt[0] == '.') fmt.erase(0, 1);
+        return {false, "Cannot overwrite " + (fmt.empty() ? std::string("this format") : fmt) + " — use Save As"};
     }
 
     std::vector<uint8_t> bytes;
     uint64_t sz = 0;
     int64_t mt = 0;
     if (!read_file_all_bytes(path, bytes, sz, mt)) {
-        return {false, "Cannot inspect target file."};
+        return {false, "Unable to read target file"};
     }
     auto magic = sniff_magic(bytes, lower_ext);
     if (magic == MagicFormat::Webp && probe_webp_frame_count(bytes) > 1) {
-        return {false, "Animated images cannot be overwritten; use Save As."};
+        return {false, "Animated image — use Save As"};
     }
     if (magic == MagicFormat::Gif && probe_wic_frame_count(bytes) > 1) {
-        return {false, "Animated images cannot be overwritten; use Save As."};
+        return {false, "Animated image — use Save As"};
     }
     if (magic == MagicFormat::Tiff && probe_wic_frame_count(bytes) > 1) {
-        return {false, "Multi-page TIFF files cannot be overwritten in place; use Save As."};
+        return {false, "Multi-page TIFF — use Save As"};
     }
     return {true, ""};
 }
@@ -492,7 +494,7 @@ std::pair<bool, std::string> save_image_to_path(
     const std::filesystem::path* source_path
 ) {
     if (img.empty()) {
-        return {false, "No image data to save."};
+        return {false, "No image data to save"};
     }
 
     const std::wstring lower_ext = to_lower_ascii(dest.extension().wstring());
@@ -543,14 +545,14 @@ std::pair<bool, std::string> save_image_to_path(
         ok = encode_wic_bytes(img, lower_ext, quality, icc_srgb, exif_tiff, encoded, err);
     }
     if (!ok) {
-        return {false, "Could not save image: " + err};
+        return {false, "Failed to save image: " + err};
     }
 
     if (!write_file_atomic(dest, L".viewra_save_", encoded, err)) {
-        return {false, "Could not save image: " + err};
+        return {false, "Failed to save image: " + err};
     }
 
-    return {true, "Saved \"" + wide_to_utf8_local(dest.filename().wstring()) + "\"."};
+    return {true, "Saved \"" + wide_to_utf8_local(dest.filename().wstring()) + "\""};
 }
 
 std::pair<bool, std::string> save_rotation_lossless(
@@ -559,27 +561,27 @@ std::pair<bool, std::string> save_rotation_lossless(
 ) {
     const int steps = ((steps_cw % 4) + 4) % 4;
     if (steps == 0) {
-        return {true, "No rotation change to save."};
+        return {true, "No rotation changes to save"};
     }
 
     std::error_code ec;
     if (!std::filesystem::exists(path, ec)) {
-        return {false, "File no longer exists."};
+        return {false, "File not found"};
     }
     if (!is_file_writable(path)) {
-        return {false, "File is read-only; rotation applied for display only."};
+        return {false, "File is read-only — rotated in view only"};
     }
 
     const std::wstring lower_ext = to_lower_ascii(path.extension().wstring());
     if (lower_ext == L".svg") {
-        return {false, "Lossless auto-save is skipped for .SVG; display rotated only."};
+        return {false, "SVG — rotated in view only"};
     }
 
     std::vector<uint8_t> bytes;
     uint64_t sz = 0;
     int64_t mt = 0;
     if (!read_file_all_bytes(path, bytes, sz, mt)) {
-        return {false, "Cannot read image for rotation save."};
+        return {false, "Unable to read image for rotation"};
     }
 
     // Dispatch by actual file magic bytes so misnamed files are handled safely without format corruption
@@ -592,12 +594,12 @@ std::pair<bool, std::string> save_rotation_lossless(
         std::string err;
         bool used_dct = false;
         if (!rotate_jpeg_lossless_dct(bytes, steps, rotated, err, &used_dct)) {
-            return {false, "Could not save JPEG rotation: " + err};
+            return {false, "Failed to save JPEG rotation: " + err};
         }
         if (!write_file_atomic(path, L".viewra_rot_", rotated, err)) {
-            return {false, "Could not save JPEG rotation: " + err};
+            return {false, "Failed to save JPEG rotation: " + err};
         }
-        return {true, used_dct ? "Saved rotation losslessly (DCT)." : "Saved rotation losslessly (EXIF updated)."};
+        return {true, used_dct ? "Rotation saved (lossless DCT)" : "Rotation saved (EXIF orientation)"};
     }
 
     // 2. Lossless raster formats: PNG, BMP, single-page TIFF, static WEBP
@@ -605,50 +607,52 @@ std::pair<bool, std::string> save_rotation_lossless(
     if (magic == MagicFormat::Webp) {
         auto dec = decode_webp_memory(bytes, /*raw_straight_no_icc=*/true);
         if (!dec.error.empty() || dec.image.empty()) {
-            return {false, "Could not save rotation: " + dec.error};
+            return {false, "Failed to save rotation: " + dec.error};
         }
         if (dec.is_animated) {
-            return {false, "Animated image cannot be saved rotated; display rotated only."};
+            return {false, "Animated image — rotated in view only"};
         }
         ImageBuffer rotated = rotate_buffer_90(dec.image, steps);
         std::vector<uint8_t> encoded;
         std::string err;
         if (!encode_webp_bytes(rotated, true, 100, dec.icc_profile, dec.raw_exif_tiff, encoded, err, /*input_is_straight=*/true)) {
-            return {false, "Could not save rotation: " + err};
+            return {false, "Failed to save rotation: " + err};
         }
         if (!write_file_atomic(path, L".viewra_rot_", encoded, err)) {
-            return {false, "Could not save rotation: " + err};
+            return {false, "Failed to save rotation: " + err};
         }
-        return {true, "Saved WEBP rotation losslessly."};
+        return {true, "Rotation saved (WebP)"};
     }
 
     if (magic == MagicFormat::Png || magic == MagicFormat::Bmp || magic == MagicFormat::Tiff) {
         if (magic == MagicFormat::Tiff && probe_wic_frame_count(bytes) > 1) {
-            return {false, "Multi-page TIFF cannot be auto-saved rotated; display rotated only."};
+            return {false, "Multi-page TIFF — rotated in view only"};
         }
         const std::wstring encode_ext = magic_to_wic_ext(magic);
         auto dec = decode_wic_memory(bytes, encode_ext, /*raw_straight_no_icc=*/true);
         if (!dec.error.empty() || dec.image.empty()) {
-            return {false, "Could not save rotation: " + dec.error};
+            return {false, "Failed to save rotation: " + dec.error};
         }
         ImageBuffer rotated = rotate_buffer_90(dec.image, steps);
         std::vector<uint8_t> encoded;
         std::string err;
         if (!encode_wic_bytes(rotated, encode_ext, 100, dec.icc_profile, dec.raw_exif_tiff, encoded, err, /*input_is_straight=*/true)) {
-            return {false, "Could not save rotation: " + err};
+            return {false, "Failed to save rotation: " + err};
         }
         if (!write_file_atomic(path, L".viewra_rot_", encoded, err)) {
-            return {false, "Could not save rotation: " + err};
+            return {false, "Failed to save rotation: " + err};
         }
-        return {true, "Saved " + dec.image_format + " rotation losslessly."};
+        return {true, "Rotation saved (" + dec.image_format + ")"};
     }
 
     // 3. GIF check for animation message
     if (magic == MagicFormat::Gif && probe_wic_frame_count(bytes) > 1) {
-        return {false, "Animated image cannot be saved rotated; display rotated only."};
+        return {false, "Animated image — rotated in view only"};
     }
 
-    return {false, "Lossless auto-save is skipped for " + upper_ext_str(path) + "; display rotated only."};
+    std::string fmt = upper_ext_str(path);
+    if (!fmt.empty() && fmt[0] == '.') fmt.erase(0, 1);
+    return {false, (fmt.empty() ? std::string("Format") : fmt) + " — rotated in view only"};
 }
 
 } // namespace viewra

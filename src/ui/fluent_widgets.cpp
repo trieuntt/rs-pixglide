@@ -201,7 +201,7 @@ void draw_checkbox(
     const ThemePalette& p
 ) {
     const float cy = (rect.top + rect.bottom) * 0.5f;
-    const float box_sz = 18.0f;
+    const float box_sz = 16.0f;
     D2D1_RECT_F box = label.empty()
                           ? D2D1::RectF((rect.left + rect.right - box_sz) * 0.5f, cy - box_sz * 0.5f,
                                         (rect.left + rect.right + box_sz) * 0.5f, cy + box_sz * 0.5f)
@@ -209,11 +209,11 @@ void draw_checkbox(
 
     if (st.checked) {
         D2D1_COLOR_F fill = st.hovered ? p.accent_hover : p.accent;
-        fill_rounded(dc, box, 4.0f, fill);
-        icons.draw_icon(dc, IconId::Check, D2D1::RectF(box.left + 1.0f, box.top + 1.0f, box.right - 1.0f, box.bottom - 1.0f), p.accent_text);
+        fill_rounded(dc, box, 3.5f, fill);
+        icons.draw_icon(dc, IconId::Check, box, p.accent_text);
     } else {
-        fill_rounded(dc, box, 4.0f, p.surface_panel);
-        stroke_rounded(dc, box, 4.0f, st.hovered ? p.accent : p.border_strong, 1.0f);
+        fill_rounded(dc, box, 3.5f, p.surface_panel);
+        stroke_rounded(dc, box, 3.5f, st.hovered ? p.accent : p.border_strong, 1.0f);
     }
 
     if (!label.empty()) {

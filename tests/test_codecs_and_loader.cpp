@@ -88,7 +88,7 @@ TEST(CodecsAndLoader, DecodesSvgWithCssStyleAndClamps1024) {
 
     auto [can_ow, reason] = viewra::can_overwrite_in_place(svg_path);
     EXPECT_FALSE(can_ow);
-    EXPECT_NE(reason.find(".SVG"), std::string::npos);
+    EXPECT_NE(reason.find("SVG"), std::string::npos);
 }
 
 TEST(CodecsAndLoader, MagicByteSniffingHandlesMisnamedFiles) {
