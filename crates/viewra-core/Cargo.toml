@@ -1,0 +1,28 @@
+[package]
+name = "viewra-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+thiserror.workspace = true
+zune-jpeg.workspace = true
+jpeg-encoder.workspace = true
+png.workspace = true
+tiff.workspace = true
+gif.workspace = true
+ico.workspace = true
+image.workspace = true
+image-webp.workspace = true
+av1oxide.workspace = true
+jxl-oxide.workspace = true
+resvg.workspace = true
+moxcms.workspace = true
+libloading.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true

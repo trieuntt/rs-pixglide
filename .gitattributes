@@ -1,11 +1,9 @@
 # GitHub Linguist language classification
-*.cpp linguist-language=C++
-*.hpp linguist-language=C++
-*.h linguist-language=C++
+*.rs linguist-language=Rust
 
-# Exclude docs, HTML icon inspector, installer script, and helper scripts from code language stats
-docs/** linguist-documentation
-*.bat linguist-detectable=false
+# Exclude docs, installer script, Win32 resources, and packaging scripts from language stats
+*.md linguist-documentation
+*.ps1 linguist-detectable=false
 *.iss linguist-detectable=false
 *.rc linguist-detectable=false
 *.manifest linguist-detectable=false

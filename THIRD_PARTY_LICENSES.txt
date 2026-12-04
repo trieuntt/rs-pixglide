@@ -1,48 +1,53 @@
-Viewra - Third-Party Open Source Notices
-========================================
+Viewra (Rust Edition) — Third-Party Open Source Licenses
+========================================================
 
-Viewra dynamically links the following open-source libraries as separate DLLs
-(distributed alongside Viewra.exe so users can replace LGPL libraries freely):
+Viewra is distributed under the MIT License.
+This standalone Windows executable statically embeds the following open-source crates:
 
-1. libheif (heif.dll) - Decode-only configuration (libde265 + dav1d, no x265)
-   License: GNU Lesser General Public License v3.0 (LGPL-3.0-only)
-   Source: https://github.com/strukturag/libheif
+1. windows / windows-numerics (Microsoft)
+   License: MIT OR Apache-2.0
+   https://github.com/microsoft/windows-rs
 
-2. libde265 (libde265.dll) - HEVC/H.265 software decoder for HEIC/HEIF
-   License: GNU Lesser General Public License v3.0 (LGPL-3.0-only)
-   Source: https://github.com/strukturag/libde265
-
-3. dav1d (dav1d.dll) - AV1 software decoder for AVIF
-   License: BSD-2-Clause
-   Source: https://code.videolan.org/videolan/dav1d
-
-4. libwebp (libwebp.dll, libwebpdemux.dll, libwebpmux.dll, libsharpyuv.dll)
-   License: BSD-3-Clause
-   Source: https://chromium.googlesource.com/webm/libwebp
-
-5. LunaSVG (lunasvg.dll) & PlutoVG (plutovg.dll) - Vector SVG renderer
+2. mimalloc (Microsoft)
    License: MIT
-   Source: https://github.com/sammycage/lunasvg
+   https://github.com/microsoft/mimalloc
 
-6. Little CMS 2 (lcms2-2.dll) - ICC v2/v4 color management engine
+3. zune-jpeg
+   License: MIT OR Apache-2.0 OR Zlib
+   https://github.com/etemesi254/zune-image
+
+4. jpeg-encoder
+   License: MIT OR Apache-2.0
+   https://github.com/vstrokelius/jpeg-encoder
+
+5. png / gif / tiff / image / image-webp (image-rs)
+   License: MIT OR Apache-2.0
+   https://github.com/image-rs
+
+6. ico
    License: MIT
-   Source: https://github.com/mm2/Little-CMS
+   https://github.com/mdsteele/rust-ico
 
-7. libjpeg-turbo (turbojpeg.dll) & libspng (spng.dll) - SIMD-accelerated JPEG codec & lossless DCT transform
-   License: BSD-3-Clause AND IJG (libjpeg-turbo), BSD-2-Clause (libspng)
-   Source: https://libjpeg-turbo.org/
+7. av1oxide
+   License: MIT OR Apache-2.0
+   https://github.com/tirr-c/av1oxide
 
-8. libjxl (jxl.dll, jxl_cms.dll, jxl_threads.dll), Brotli (brotli*.dll), Highway (hwy.dll)
-   License: BSD-3-Clause / MIT / Apache-2.0
-   Source: https://github.com/libjxl/libjxl
+8. jxl-oxide
+   License: MIT OR Apache-2.0
+   https://github.com/tirr-c/jxl-oxide
 
-9. LibRaw (raw_r.dll) & zlib (libz.dll) - Camera RAW decoder
-   License: LGPL-2.1-only OR CDDL-1.0 (LibRaw), Zlib (zlib)
-   Source: https://www.libraw.org/
+9. resvg / usvg / tiny-skia (RazrFalcon)
+   License: MPL-2.0 (resvg/usvg) / BSD-3-Clause (tiny-skia)
+   https://github.com/linebender/resvg
 
-10. mimalloc (mimalloc.dll, mimalloc-redirect.dll) - Compact general-purpose allocator
-    License: MIT
-    Source: https://github.com/microsoft/mimalloc
+10. moxcms
+    License: BSD-3-Clause OR Apache-2.0
+    https://github.com/awxkee/moxcms
 
-11. Microsoft Visual C++ 2022 Redistributable CRT (vcruntime140.dll, vcruntime140_1.dll, msvcp140.dll, etc.)
-    Copyright (c) Microsoft Corporation. Redistributed under the Visual Studio 2022 License Terms.
+11. libloading
+    License: ISC
+    https://github.com/nagisa/rust_libloading
+
+12. thiserror
+    License: MIT OR Apache-2.0
+    https://github.com/dtolnay/thiserror

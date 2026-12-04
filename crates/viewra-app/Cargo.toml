@@ -1,0 +1,24 @@
+[package]
+name = "viewra-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+build = "build.rs"
+
+[[bin]]
+name = "Viewra"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+viewra-core = { path = "../viewra-core" }
+viewra-win32 = { path = "../viewra-win32" }
+viewra-ui = { path = "../viewra-ui" }
+mimalloc.workspace = true
+windows.workspace = true
+
+[build-dependencies]
+embed-resource.workspace = true

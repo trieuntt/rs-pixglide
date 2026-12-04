@@ -1,7 +1,11 @@
-build/
-dist/
-out/
-vcpkg_installed/
+# Rust / Cargo build outputs
+/target/
+**/*.rs.bk
+
+# Release staging & installer outputs
+/dist/
+
+# Visual Studio / Editor / Logs
 .vs/
 *.user
 *.suo
