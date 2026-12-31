@@ -7,12 +7,13 @@ use std::time::Instant;
 
 use pixglide_core::ImageBuffer;
 use pixglide_ui::{
-    BTN_INFO, CanvasBackdrop, CommandPalette, EditSaveMode, FilmstripDrawer, HistogramData, IconId,
-    IconOpticalSize, IconRenderer, ImageCanvas, InfoPanel, InlineEditAction, InlineEditKind,
-    InlineEditor, MainWindow, NOTICE_DIALOG_CLASS, POPUP_MENU_CLASS, PaletteAction, PaletteCommand,
-    PopupMenuItem, RESIZE_DIALOG_CLASS, RenderContext, SETTINGS_DIALOG_CLASS, ThemeManager,
-    apply_system_accent, dark_palette, dpi_for_hwnd, light_palette, show_confirm_dialog,
-    show_fluent_popup_menu, show_resize_dialog, show_settings_dialog,
+    BTN_FULLSCREEN, BTN_INFO, BTN_SETTINGS, BTN_ZOOM_OUT, CanvasBackdrop, CommandPalette,
+    EditSaveMode, FilmstripDrawer, HistogramData, IconId, IconOpticalSize, IconRenderer,
+    ImageCanvas, InfoPanel, InlineEditAction, InlineEditKind, InlineEditor, MainWindow,
+    NOTICE_DIALOG_CLASS, POPUP_MENU_CLASS, PaletteAction, PaletteCommand, PopupMenuItem,
+    RESIZE_DIALOG_CLASS, RenderContext, SETTINGS_DIALOG_CLASS, ThemeManager, apply_system_accent,
+    dark_palette, dpi_for_hwnd, light_palette, show_confirm_dialog, show_fluent_popup_menu,
+    show_resize_dialog, show_settings_dialog,
 };
 use pixglide_win32::{FileAssociationManager, SettingsManager, to_wide_null};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
@@ -1133,6 +1134,99 @@ fn run_with_sc_close_timers<F: FnOnce()>(owner: HWND, target_kind: usize, f: F) 
 }
 
 #[test]
+fn settings_sits_between_search_and_minimize_and_leaves_the_pill() {
+    use windows::Win32::Graphics::Gdi::ClientToScreen;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        HTCAPTION, HTCLIENT, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetWindowPos, WM_NCHITTEST,
+    };
+    let _guard = GUI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let rc = Rc::new(RenderContext::new());
+    assert!(rc.initialize());
+    let root = format!(r"Software\PixGlide_Test_Titlebar_{}", std::process::id());
+    let settings = Rc::new(SettingsManager::new(&root));
+    let theme = Rc::new(ThemeManager::new(&settings.theme_mode()));
+    let assoc = Rc::new(FileAssociationManager::new(
+        format!(r"{root}\Classes"),
+        None,
+    ));
+    {
+        let win = MainWindow::new(rc, settings, theme, assoc, None, None);
+        assert!(win.create_and_show(false));
+        let hwnd = win.hwnd();
+        let scale = win.dpi_scale();
+        // SAFETY: Resize and send hit tests to our own UI-thread window only.
+        unsafe {
+            for width in [920.0_f32, 500.0] {
+                SetWindowPos(
+                    hwnd,
+                    None,
+                    0,
+                    0,
+                    (width * scale).round() as i32,
+                    (500.0 * scale).round() as i32,
+                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+                )
+                .unwrap();
+                let mut client = RECT::default();
+                GetClientRect(hwnd, &mut client).unwrap();
+                let w = client.right as f32 / scale;
+                let mut origin = POINT::default();
+                assert!(ClientToScreen(hwnd, &mut origin).as_bool());
+                let hit = |x: f32, y: f32| {
+                    let pt = make_lparam(
+                        origin.x + (x * scale).round() as i32,
+                        origin.y + (y * scale).round() as i32,
+                    );
+                    SendMessageW(hwnd, WM_NCHITTEST, Some(WPARAM(0)), Some(pt)).0
+                };
+                let gear = win.toolbar_btn_rect(BTN_SETTINGS);
+                let pixel = 1.0 / scale;
+                assert!((gear.right - gear.left - 36.0).abs() <= pixel);
+                assert!((gear.bottom - gear.top - 36.0).abs() <= pixel);
+                assert!((w - 3.0 * 46.0 - gear.right - 12.0).abs() <= pixel);
+                let cx = (gear.left + gear.right) * 0.5;
+                for y in [2.0, 19.0, 35.0] {
+                    assert_eq!(hit(cx, y), HTCLIENT as isize);
+                }
+                assert_eq!(hit(gear.right + 6.0, 19.0), HTCAPTION as isize);
+                assert_eq!(hit(gear.left - 4.0, 19.0), HTCAPTION as isize);
+                let search_left = gear.left - 8.0 - if w >= 680.0 { 112.0 } else { 32.0 };
+                assert_eq!(hit(search_left + 3.0, 19.0), HTCLIENT as isize);
+                assert_eq!(hit(gear.left - 10.0, 19.0), HTCLIENT as isize);
+                assert_eq!(hit(search_left - 6.0, 19.0), HTCAPTION as isize);
+                let first = win.toolbar_btn_rect(BTN_ZOOM_OUT);
+                let last = win.toolbar_btn_rect(BTN_FULLSCREEN);
+                assert!(last.top > gear.bottom);
+                // The last button should end as far from the right edge as zoom starts from the left.
+                assert!((first.left + last.right - w).abs() <= 2.0 * pixel);
+                SendMessageW(
+                    hwnd,
+                    WM_LBUTTONDOWN,
+                    Some(WPARAM(MK_LBUTTON)),
+                    Some(rect_center_lparam(gear, scale)),
+                );
+                assert_eq!(win.pressed_toolbar_btn(), BTN_SETTINGS as i32);
+                let gap = make_lparam(
+                    ((gear.left - 4.0) * scale).round() as i32,
+                    (19.0 * scale).round() as i32,
+                );
+                SendMessageW(hwnd, WM_LBUTTONUP, Some(WPARAM(0)), Some(gap));
+                assert_eq!(win.pressed_toolbar_btn(), -1);
+                assert_ne!(GetCapture(), hwnd);
+            }
+            let f11 = WPARAM(windows::Win32::UI::Input::KeyboardAndMouse::VK_F11.0 as usize);
+            SendMessageW(hwnd, WM_KEYDOWN, Some(f11), Some(LPARAM(0)));
+            let hidden = win.toolbar_btn_rect(BTN_SETTINGS);
+            assert_eq!(hidden.left, hidden.right);
+            SendMessageW(hwnd, WM_KEYDOWN, Some(f11), Some(LPARAM(0)));
+            let shown = win.toolbar_btn_rect(BTN_SETTINGS);
+            assert!(shown.right > shown.left);
+        }
+    }
+    delete_test_reg_tree(&root);
+}
+
+#[test]
 fn modal_dialogs_close_via_sc_close_without_hanging_or_locking_owner() {
     let _guard = GUI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
 
@@ -1163,9 +1257,22 @@ fn modal_dialogs_close_via_sc_close_without_hanging_or_locking_owner() {
         // SAFETY: Querying owner enabled state.
         assert!(unsafe { IsWindowEnabled(owner) }.as_bool());
 
-        // 1. Settings dialog closed via WM_SYSCOMMAND(SC_CLOSE) (titlebar 'X' re-entrancy path)
+        // Exercise the actual Settings control and release capture before entering its modal loop.
+        let gear = win.toolbar_btn_rect(BTN_SETTINGS);
+        let center = rect_center_lparam(gear, win.dpi_scale());
         run_with_sc_close_timers(owner, 1, || {
-            show_settings_dialog(owner, &rc, &theme_mgr, &settings, &file_assoc);
+            // SAFETY: Synthetic client mouse input on the owned test window.
+            unsafe {
+                SendMessageW(
+                    owner,
+                    WM_LBUTTONDOWN,
+                    Some(WPARAM(MK_LBUTTON)),
+                    Some(center),
+                );
+                assert_eq!(GetCapture(), owner);
+                SendMessageW(owner, WM_LBUTTONUP, Some(WPARAM(0)), Some(center));
+                assert_ne!(GetCapture(), owner);
+            }
         });
 
         // 2. Resize dialog closed via WM_SYSCOMMAND(SC_CLOSE)

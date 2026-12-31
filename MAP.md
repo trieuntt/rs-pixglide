@@ -63,7 +63,7 @@
 | `ui-info-panel` | `src/ui/info_panel.{hpp,cpp}` | `pixglide-ui/src/info_panel.rs` | `done` | Collapsible 284 DIP panel, `FILE DETAILS` + `EXIF METADATA`, text selection & copy |
 | `ui-dialogs-edit` | `src/ui/edit_dialogs.{hpp,cpp}` | `pixglide-ui/src/dialogs/{resize,crop,transform}.rs` | `done` | Resize (Lanczos3+presets+D2D inputs+Tab sync), Crop (8 handles + 11 ratios), Transform (`-180..+180` auto-crop) |
 | `ui-dialogs-settings` | `src/ui/settings_dialog.{hpp,cpp}` | `pixglide-ui/src/dialogs/settings.rs` | `done` | Tabbed Settings + Windows integration switch and Default Apps button + Notice/Confirm dialogs + orphan `WM_LBUTTONUP` guard |
-| `ui-main-window` | `src/ui/main_window.{hpp,cpp}` | `pixglide-ui/src/main_window.rs` | `done` | 42 DIP toolbar (13 btns), shortcuts, fullscreen, modal guard, toast, spinner, synchronous `WM_CAPTURECHANGED` parity |
+| `ui-main-window` | `src/ui/main_window.{hpp,cpp}` | `pixglide-ui/src/main_window.rs` | `done` | 46 DIP toolbar (12 controls), titlebar Settings, shortcuts, fullscreen, modal guard, toast, spinner, synchronous `WM_CAPTURECHANGED` parity |
 
 **Wave 3 Checkpoint Gate:** `cargo fmt --all -- --check` (pass), `cargo clippy --workspace --all-targets -- -D warnings` (pass, 0 warnings), `cargo test -p pixglide-ui` (7/7 passed).
 

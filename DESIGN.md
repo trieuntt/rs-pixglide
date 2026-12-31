@@ -89,7 +89,7 @@ D:\Project\rs-pixglide\
     │       │   ├── crop.rs          # Crop dialog (8 handles + 11 aspect ratios)
     │       │   ├── transform.rs     # Transform dialog (90° turns, flip, -180..+180 slider + auto-crop)
     │       │   └── settings.rs      # Tabbed Settings + Windows integration switch and Default Apps button
-    │       └── main_window.rs       # PixGlideMainWindow, 42 DIP toolbar (13 btns), shortcuts, modal guard
+    │       └── main_window.rs       # PixGlideMainWindow, 46 DIP toolbar (12 controls), titlebar Settings, shortcuts, modal guard
     └── pixglide-app/                  # Final GUI binary (PixGlide.exe, #![windows_subsystem = "windows"])
         ├── Cargo.toml
         ├── build.rs                 # Embed pixglide.ico, pixglide.manifest, VERSIONINFO (winresource)
@@ -193,7 +193,7 @@ Authoritative pixel specification is [D:\Project\PixGlide project\docs\design-sy
 - **Exact Dark & Light Color Tokens:** Copy every hex/alpha token from `src/ui/theme.cpp` verbatim (`#171719` / `#F3F3F3` canvas, `#202022` / `#F9F9F9` toolbar, `#60CDFF` / `#0067C0` accent, etc.).
 - **21 Optical SVG Icons (`16 / 20 / 24 / 32 / 48 px`):** Port all 105 hand-crafted SVG geometries verbatim from `src/ui/icons.cpp`, rasterized via Direct2D SVG (`ID2D1DeviceContext5::CreateSvgDocument`) or cached pixel-aligned bitmaps per `(IconId, optical_size, rgba)`.
 - **Main Window Layout:**
-  - `42 DIP` bottom toolbar with 13 controls: `Prev`, `Next`, `ZoomOut`, `ZoomPill`, `ZoomIn`, `RotateLeft`, `RotateRight`, `Edit`, `Explorer`, `Delete`, `Info`, `Fullscreen`, `Settings` + left metadata text.
+  - Titlebar: Search (Ctrl+K), Settings, then Minimize, Maximize/Restore and Close. The 46 DIP floating toolbar has 12 controls: zoom out, zoom level, zoom in, rotate left, rotate right, edit, backdrop, Explorer, delete, filmstrip, info and fullscreen. Previous and Next sit at the canvas edges.
   - Empty state overlay (`No Image Open` + Open Image button).
   - Collapsible right-hand `InfoPanel` (`FILE DETAILS` + `EXIF METADATA`, text selection & `Ctrl+C`).
   - Toast notification pill (`2200 ms`), loading spinner arc, modal reentrancy guard (`modal_depth` / `close_pending`), D3D11/D2D device-lost recovery.

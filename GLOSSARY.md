@@ -23,6 +23,6 @@ Maintains consistent naming across all crates and sessions. Add new terms whenev
 | `pixglide::ui::ImageCanvas` | GPU viewport canvas with zero-copy `ID2D1Bitmap1`, HQ Cubic / Nearest, O(1) visual rot, anim | `pixglide_ui::ImageCanvas` (`canvas.rs`) |
 | `pixglide::ui::InfoPanel` | Collapsible right-side `Image Properties` panel with selectable EXIF copy | `pixglide_ui::InfoPanel` (`info_panel.rs`) |
 | `pixglide::ui::FluentToolTip` / `PopupMenu` | Per-pixel alpha `UpdateLayeredWindow` floating popups with grayscale DirectWrite | `pixglide_ui::FluentToolTip`, `PopupMenu` (`popup.rs`) |
-| `pixglide::ui::MainWindow` | Primary `PixGlideMainWindow` (`42 DIP` toolbar, 13 buttons, shortcuts, modal guard, toast) | `pixglide_ui::MainWindow` (`main_window.rs`) |
+| `pixglide::ui::MainWindow` | Primary `PixGlideMainWindow` (46 DIP toolbar, 12 controls, titlebar Settings, shortcuts, modal guard, toast) | `pixglide_ui::MainWindow` (`main_window.rs`) |
 | `pixglide::app::WindowCoordinator` | Single-process multi-window manager owning shared GPU device, worker pool, IPC server & windows | `pixglide_app::WindowCoordinator` (`coordinator.rs`) |
 | `PIXGLIDE_SELF_TEST_OUT` | Headless CI self-test env hook verifying round-trip save/load, decoders & `mimalloc` | Same env var name in `pixglide-app/src/main.rs` |

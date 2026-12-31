@@ -19,14 +19,24 @@ impl MainWindow {
         };
         st.titlebar_rect = rect_f(0.0, 0.0, w, cap_h);
 
-        // Right-aligned native Windows 11 caption buttons (46x36 DIP) + Command Palette Search pill
+        // Use the same hit rectangles for all icon buttons, including the titlebar gear.
+        let mut rects = [D2D_RECT_F::default(); BTN_COUNT];
         if !st.is_fullscreen {
             let cw = 46.0;
             st.btn_cap_close = rect_f(snap(w - cw), 0.0, w, cap_h);
             st.btn_cap_max = rect_f(snap(w - cw * 2.0), 0.0, snap(w - cw), cap_h);
             st.btn_cap_min = rect_f(snap(w - cw * 3.0), 0.0, snap(w - cw * 2.0), cap_h);
             let search_w = if w >= 680.0 { 112.0 } else { 32.0 };
-            let search_r = snap(st.btn_cap_min.left - 8.0);
+            let gear_size = 36.0;
+            let gear_top = (cap_h - gear_size) * 0.5;
+            let gear_right = snap(st.btn_cap_min.left - 12.0);
+            rects[BTN_SETTINGS] = rect_f(
+                snap(gear_right - gear_size),
+                snap(gear_top),
+                gear_right,
+                snap(gear_top + gear_size),
+            );
+            let search_r = snap(rects[BTN_SETTINGS].left - 8.0);
             st.btn_search_rect = rect_f(
                 snap((search_r - search_w).max(120.0)),
                 snap(6.0),
@@ -78,7 +88,6 @@ impl MainWindow {
         };
 
         // Floating Bottom Glass Pill Bar + Edge Navigation Chevrons
-        let mut rects = [D2D_RECT_F::default(); BTN_COUNT];
         if !st.is_fullscreen && !st.inline_editor.is_active() {
             // Edge Navigation Chevrons (40x40 circular glass buttons centered on canvas edges)
             let mid_y = snap((canvas_rect.top + canvas_rect.bottom) * 0.5);
@@ -106,7 +115,8 @@ impl MainWindow {
             let sep_w = 8.0;
             let pad_x = 10.0;
 
-            let inner_w: f32 = 12.0 * btn_sz + pill_btn_w + 12.0 * gap + 2.0 * sep_w;
+            // The zoom readout sits between 11 icon buttons, leaving 11 gaps.
+            let inner_w: f32 = 11.0 * (btn_sz + gap) + pill_btn_w + 2.0 * sep_w;
             let bar_w = (inner_w + pad_x * 2.0).min((cw - 16.0).max(200.0));
             let ideal_l = (w - bar_w) * 0.5;
             let max_l = (canvas_rect.right - bar_w - 12.0).max(canvas_rect.left + 8.0);
@@ -142,7 +152,6 @@ impl MainWindow {
             place(&mut rects, &mut x, BTN_FILMSTRIP, btn_sz, btn_sz);
             place(&mut rects, &mut x, BTN_INFO, btn_sz, btn_sz);
             place(&mut rects, &mut x, BTN_FULLSCREEN, btn_sz, btn_sz);
-            place(&mut rects, &mut x, BTN_SETTINGS, btn_sz, btn_sz);
         } else {
             st.toolbar_rect = D2D_RECT_F::default();
         }
@@ -442,6 +451,22 @@ impl MainWindow {
             }
         }
 
+        draw_icon_button(
+            dc,
+            &mut st.icons,
+            st.tb_rects[BTN_SETTINGS],
+            IconId::Settings,
+            16.0,
+            &WidgetState {
+                hovered: st.hovered_tb == BTN_SETTINGS as i32,
+                pressed: st.pressed_tb == BTN_SETTINGS as i32,
+                ..Default::default()
+            },
+            p,
+            false,
+            false,
+        );
+
         // Native Windows 11 Caption Buttons (Minimize, Maximize/Restore, Close)
         let is_max = !st.hwnd.0.is_null() && unsafe { IsZoomed(st.hwnd) }.as_bool();
         let draw_cap = |rect: D2D_RECT_F, id: i32, is_close: bool| {
@@ -695,9 +720,10 @@ impl MainWindow {
         p: &ThemePalette,
     ) {
         let has_img = st.canvas.has_image();
+        let in_pill = |id: i32| id >= 2 && id != BTN_SETTINGS as i32;
         let near_pill = !has_img
-            || st.hovered_tb >= 2
-            || st.pressed_tb >= 2
+            || in_pill(st.hovered_tb)
+            || in_pill(st.pressed_tb)
             || (st.mouse_y >= st.toolbar_rect.top - 42.0
                 && st.mouse_y <= st.toolbar_rect.bottom + 24.0);
         let pill_opacity = if near_pill { 1.0 } else { 0.86 };
@@ -836,14 +862,6 @@ impl MainWindow {
             false,
             false,
             true,
-        );
-        draw_ic(
-            &mut st.icons,
-            BTN_SETTINGS,
-            IconId::Settings,
-            false,
-            false,
-            false,
         );
     }
 }

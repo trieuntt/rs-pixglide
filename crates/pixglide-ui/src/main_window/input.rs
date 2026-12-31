@@ -287,6 +287,17 @@ impl MainWindow {
                     }
                     let sx = get_x_lparam(lp);
                     let sy = get_y_lparam(lp);
+                    let mut pt = POINT { x: sx, y: sy };
+                    // SAFETY: Converting screen coordinates to client coordinates for titlebar hit-testing.
+                    unsafe {
+                        let _ = ScreenToClient(hwnd, &mut pt);
+                    }
+                    let cx = pt.x as f32 / scale;
+                    let cy = pt.y as f32 / scale;
+                    // The gear extends into the top resize band. Keep its entire target clickable.
+                    if rect_contains(self.state.borrow().tb_rects[BTN_SETTINGS], cx, cy) {
+                        return LRESULT(HTCLIENT as isize);
+                    }
                     let is_max = unsafe { IsZoomed(hwnd) }.as_bool();
                     let border = (6.0 * scale).round() as i32;
                     if !is_max {
@@ -319,13 +330,6 @@ impl MainWindow {
                             return LRESULT(HTRIGHT as isize);
                         }
                     }
-                    let mut pt = POINT { x: sx, y: sy };
-                    // SAFETY: Converting screen coordinates to client coordinates for titlebar hit-testing.
-                    unsafe {
-                        let _ = ScreenToClient(hwnd, &mut pt);
-                    }
-                    let cx = pt.x as f32 / scale;
-                    let cy = pt.y as f32 / scale;
                     let is_caption = {
                         let st = self.state.borrow();
                         !st.cmd_palette.is_open()
@@ -513,11 +517,19 @@ impl MainWindow {
                     return LRESULT(0);
                 }
 
-                // 0b. Inline Edit hover/drag path (keep titlebar Min/Max/Close responsive when not dragging!)
+                // 0b. Inline Edit hover/drag path (keep titlebar Settings/Min/Max/Close responsive when not dragging!)
                 let inline_handled = {
                     let mut st = self.state.borrow_mut();
-                    if st.inline_editor.is_active() {
-                        let mut dirty = false;
+                    if st.inline_editor.is_active()
+                        && (st.inline_editor.is_dragging()
+                            || !rect_contains(st.tb_rects[BTN_SETTINGS], x, y))
+                    {
+                        let left_settings = st.hovered_tb == BTN_SETTINGS as i32;
+                        if left_settings {
+                            st.hovered_tb = -1;
+                            st.tooltip_pending_tb = -1;
+                        }
+                        let mut dirty = left_settings;
                         let ncap = if !st.is_fullscreen
                             && !st.inline_editor.is_dragging()
                             && rect_contains(st.titlebar_rect, x, y)
@@ -548,12 +560,19 @@ impl MainWindow {
                             st.inline_editor.cursor_at(x, y)
                         };
                         st.current_cursor = cur;
-                        Some((dirty, cur))
+                        Some((dirty, cur, left_settings))
                     } else {
                         None
                     }
                 };
-                if let Some((moved, cur)) = inline_handled {
+                if let Some((moved, cur, left_settings)) = inline_handled {
+                    if left_settings {
+                        self.tooltip.hide();
+                        // SAFETY: The hover timer belongs to this window.
+                        unsafe {
+                            let _ = KillTimer(Some(hwnd), TIMER_TOOLTIP);
+                        }
+                    }
                     if moved {
                         self.invalidate();
                     }
@@ -659,7 +678,7 @@ impl MainWindow {
                         kill_tip_timer = true;
                     }
 
-                    // Custom titlebar hover (Search pill + Min/Max/Close caption buttons)
+                    // Custom titlebar hover (Search, Settings and Min/Max/Close caption buttons)
                     let ncap = if !st.is_fullscreen && rect_contains(st.titlebar_rect, x, y) {
                         if rect_contains(st.btn_cap_min, x, y) {
                             0
@@ -692,9 +711,9 @@ impl MainWindow {
                         dirty = true;
                     }
 
-                    // Floating pill + Edge chevron hit-test
+                    // Shared button hit testing (only the gear is laid out during inline editing).
                     let mut ntb = -1;
-                    if !st.is_fullscreen && !st.inline_editor.is_active() {
+                    if !st.is_fullscreen {
                         for (i, r) in st.tb_rects.iter().enumerate() {
                             if (i == BTN_PREV || i == BTN_NEXT) && st.image_list.len() <= 1 {
                                 continue;
@@ -875,13 +894,14 @@ impl MainWindow {
                     return LRESULT(0);
                 }
 
-                // 0b. Inline Edit click handling (allow titlebar Min/Max/Close caption buttons through)
+                // 0b. Inline Edit click handling (allow titlebar Settings/Min/Max/Close caption buttons through)
                 let inline_res = {
                     let mut st = self.state.borrow_mut();
                     if st.inline_editor.is_active() {
                         let hit_cap = !st.is_fullscreen
                             && !st.inline_editor.is_dragging()
-                            && (rect_contains(st.btn_cap_min, x, y)
+                            && (rect_contains(st.tb_rects[BTN_SETTINGS], x, y)
+                                || rect_contains(st.btn_cap_min, x, y)
                                 || rect_contains(st.btn_cap_max, x, y)
                                 || rect_contains(st.btn_cap_close, x, y));
                         if hit_cap {
@@ -958,7 +978,7 @@ impl MainWindow {
                     st.tooltip_pending_info_close = false;
 
                     let mut dirty = false;
-                    // Custom titlebar buttons (Search pill + Min/Max/Close)
+                    // Custom titlebar buttons (Search, Settings and Min/Max/Close)
                     let act = if !st.is_fullscreen && rect_contains(st.btn_search_rect, x, y) {
                         DownAction::OpenPalette
                     } else if !st.is_fullscreen && rect_contains(st.btn_cap_min, x, y) {
@@ -1420,7 +1440,10 @@ impl MainWindow {
                         }
                         let tip_req = {
                             let st = self.state.borrow();
-                            if st.cmd_palette.is_open() || st.inline_editor.is_active() {
+                            if st.cmd_palette.is_open()
+                                || (st.inline_editor.is_active()
+                                    && st.hovered_tb != BTN_SETTINGS as i32)
+                            {
                                 None
                             } else if st.tooltip_pending_info_close
                                 && st.info_panel.is_visible()
