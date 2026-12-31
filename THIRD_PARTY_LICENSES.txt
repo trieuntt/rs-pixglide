@@ -1,7 +1,7 @@
-Viewra (Rust Edition) — Third-Party Open Source Licenses
+Photos (Rust Edition) — Third-Party Open Source Licenses
 ========================================================
 
-Viewra is distributed under the MIT License.
+Photos is distributed under the MIT License.
 This standalone Windows executable statically embeds the following open-source crates:
 
 1. windows / windows-numerics (Microsoft)

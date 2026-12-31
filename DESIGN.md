@@ -1,20 +1,20 @@
-# Viewra-rs — Pure Rust Architecture & Port Design Specification
+# rs-photos — Pure Rust Architecture & Port Design Specification
 
-> **Reference Project (Read-Only):** `D:\Project\Viewra project` (C++20 / Win32 / Direct3D11 / Direct2D 1.3)
-> **Target Project (100% Rust):** `D:\Project\Viewra-rs`
+> **Reference Project (Read-Only):** `D:\Project\Photos project` (C++20 / Win32 / Direct3D11 / Direct2D 1.3)
+> **Target Project (100% Rust):** `D:\Project\rs-photos`
 > **Goal:** Standalone native Rust Windows 10/11 (x64) image viewer preserving **100% identical UI/UX, features, keyboard shortcuts, Win32 integration, and runtime behavior**, while adopting idiomatic, memory-safe, optimized Rust architecture and crates.
 
 ---
 
 ## 1. Guiding Principles (from `/rust-anything` Whole-App Methodology)
 
-1. **Reference stays untouched:** Never modify files in `D:\Project\Viewra project`. Use it as behavioral ground truth alongside its 43 GoogleTest cases (`tests/*.cpp`) and [design-system.md](file:///D:/Project/Viewra%20project/docs/design-system.md).
+1. **Reference stays untouched:** Never modify files in `D:\Project\Photos project`. Use it as behavioral ground truth alongside its 43 GoogleTest cases (`tests/*.cpp`) and [design-system.md](file:///D:/Project/Photos%20project/docs/design-system.md).
 2. **Exact UI/UX & behavior parity first, idiomatic Rust internals:**
-   - Every visual token, ClearType rendering mode, 5-size optical SVG icon (`16/20/24/32/48 px`), camera zoom curve, keyboard shortcut, IPC wire protocol, HKCU registry key, and error behavior must match Viewra 1.0.0.
+   - Every visual token, ClearType rendering mode, 5-size optical SVG icon (`16/20/24/32/48 px`), camera zoom curve, keyboard shortcut, IPC wire protocol, HKCU registry key, and error behavior must follow the Photos specification.
    - Internal structure, ownership, concurrency, error types (`thiserror`), traits, and memory management are redesigned natively for Rust.
 3. **Minimal, isolated `unsafe`:**
-   - `viewra-core` aims for **0 `unsafe`** (except optional dynamic `libheif` FFI boundary, strictly encapsulated behind a safe module with `// SAFETY:` comments).
-   - `viewra-win32` and `viewra-ui` wrap Win32 / COM / Direct3D11 / Direct2D 1.3 (`windows` crate) into RAII Rust abstractions so high-level UI code stays clean and safe.
+   - `photos-core` aims for **0 `unsafe`** (except optional dynamic `libheif` FFI boundary, strictly encapsulated behind a safe module with `// SAFETY:` comments).
+   - `photos-win32` and `photos-ui` wrap Win32 / COM / Direct3D11 / Direct2D 1.3 (`windows` crate) into RAII Rust abstractions so high-level UI code stays clean and safe.
 4. **Hard quality gate after every Wave:**
    - `cargo fmt --all -- --check`
    - `cargo clippy --workspace --all-targets -- -D warnings`
@@ -26,26 +26,26 @@
 ## 2. Cargo Workspace Architecture
 
 ```text
-D:\Project\Viewra-rs\
+D:\Project\rs-photos\
 ├── Cargo.toml                       # Cargo workspace root (edition = "2024" or "2021", resolver = "2")
 ├── DESIGN.md                        # This master technical & UX design document
 ├── DECISIONS.md                     # Architecture Decision Records (ADR-001 .. ADR-007)
 ├── MAP.md                           # Unit-by-unit port tracker across Wave 1–4
 ├── GLOSSARY.md                      # C++ -> Rust domain terminology & type mapping
 ├── HANDOFF.md                       # Next-session quickstart & execution checklist
-├── assets/                          # Copied from reference: viewra.ico, viewra.png, viewra.manifest
+├── assets/                          # Copied from reference: photos.ico, photos.png, photos.manifest
 ├── installer/
-│   └── viewra.iss                   # Inno Setup 7 dual-mode (Per-User / All-Users) script
+│   └── photos.iss                   # Inno Setup 7 dual-mode (Per-User / All-Users) script
 ├── scripts/
 │   ├── build.ps1                    # Configure, build release, run fmt + clippy + tests
-│   └── stage_release.ps1            # Stage dist\Viewra\, run VIEWRA_SELF_TEST_OUT, compile Inno Setup
+│   └── stage_release.ps1            # Stage dist\Photos\, run PHOTOS_SELF_TEST_OUT, compile Inno Setup
 └── crates/
-    ├── viewra-core/                 # Headless codecs (25 formats), EXIF, ICC, image ops, camera, cache
+    ├── photos-core/                 # Headless codecs (25 formats), EXIF, ICC, image ops, camera, cache
     │   ├── Cargo.toml
     │   └── src/
     │       ├── lib.rs
     │       ├── types.rs             # ImageBuffer (PBGRA8888), ImageMetadata, AnimationFrame, LoadedImage
-    │       ├── error.rs             # ViewraError (thiserror)
+    │       ├── error.rs             # PhotosError (thiserror)
     │       ├── natural_sort.rs      # Explorer-style natural filename ordering
     │       ├── exif.rs              # TIFF/JPEG EXIF parser, orientation math, lossless APP1 patcher
     │       ├── color.rs             # ICC v2/v4 -> sRGB color management (moxcms)
@@ -62,17 +62,17 @@ D:\Project\Viewra-rs\
     │           ├── svg.rs           # Vector SVG rasterization (resvg + tiny-skia)
     │           ├── raw.rs           # 10 Camera RAW formats (rawler: DNG/CR2/CR3/NEF/ARW/RAF/ORF/RW2/PEF/SRW)
     │           └── heif.rs          # HEIC/HEIF: dynamic libheif DLL (libloading) + Windows WIC fallback
-    ├── viewra-win32/                # Windows OS integration (Registry, DWM, IPC, File Assoc, Shell)
+    ├── photos-win32/                # Windows OS integration (Registry, DWM, IPC, File Assoc, Shell)
     │   ├── Cargo.toml
     │   └── src/
     │       ├── lib.rs
     │       ├── utils.rs             # UTF-16 helpers, Windows build number, exe path, home dir
-    │       ├── settings.rs          # HKCU\Software\Viewra\Viewra typed settings + observer hooks
+    │       ├── settings.rs          # HKCU\Software\Photos\Photos typed settings + observer hooks
     │       ├── dwm.rs               # AppsUseLightTheme, Win10/11 DWM titlebar colors, reduced motion
-    │       ├── ipc.rs               # Named Pipe Viewra_IPC_<user>, PrimaryElectionLock, {"path"}\n + OK\n
+    │       ├── ipc.rs               # Named Pipe Photos_IPC_<user>, PrimaryElectionLock, {"path"}\n + OK\n
     │       ├── file_assoc.rs        # HKCU Software\Classes, Capabilities, ProgIDs, UserChoice check
     │       └── shell.rs             # Open/Save dialogs, Recycle Bin, Reveal in Explorer, Clipboard
-    ├── viewra-ui/                   # Native Win32 + Direct3D11 / Direct2D 1.3 / DirectWrite 3 Fluent 2 UI
+    ├── photos-ui/                   # Native Win32 + Direct3D11 / Direct2D 1.3 / DirectWrite 3 Fluent 2 UI
     │   ├── Cargo.toml
     │   └── src/
     │       ├── lib.rs
@@ -89,12 +89,12 @@ D:\Project\Viewra-rs\
     │       │   ├── crop.rs          # Crop dialog (8 handles + 11 aspect ratios)
     │       │   ├── transform.rs     # Transform dialog (90° turns, flip, -180..+180 slider + auto-crop)
     │       │   └── settings.rs      # Tabbed Settings + 25-format Windows Integration table
-    │       └── main_window.rs       # ViewraMainWindow, 42 DIP toolbar (13 btns), shortcuts, modal guard
-    └── viewra-app/                  # Final GUI binary (Viewra.exe, #![windows_subsystem = "windows"])
+    │       └── main_window.rs       # PhotosMainWindow, 42 DIP toolbar (13 btns), shortcuts, modal guard
+    └── photos-app/                  # Final GUI binary (Photos.exe, #![windows_subsystem = "windows"])
         ├── Cargo.toml
-        ├── build.rs                 # Embed viewra.ico, viewra.manifest, VERSIONINFO (winresource)
+        ├── build.rs                 # Embed photos.ico, photos.manifest, VERSIONINFO (winresource)
         └── src/
-            ├── main.rs              # mimalloc global allocator, VIEWRA_SELF_TEST_OUT, IPC election, msg loop
+            ├── main.rs              # mimalloc global allocator, PHOTOS_SELF_TEST_OUT, IPC election, msg loop
             └── coordinator.rs       # Single-process multi-window WindowCoordinator
 ```
 
@@ -102,7 +102,7 @@ D:\Project\Viewra-rs\
 
 ## 3. Core Technical Specifications & Crate Mapping
 
-### 3.1 Pixel Buffer & Limits (`viewra-core::types`)
+### 3.1 Pixel Buffer & Limits (`photos-core::types`)
 - **Pixel format:** Contiguous `PBGRA8888` (`Vec<u8>`, 4 bytes/pixel: `B, G, R, A`; premultiplied when `has_alpha == true`, opaque `A = 0xFF` when `false`) for zero-copy upload to Direct2D `ID2D1Bitmap1` (`DXGI_FORMAT_B8G8R8A8_UNORM`, `D2D1_ALPHA_MODE_PREMULTIPLIED` / `IGNORE`).
 - **Hard caps:**
   - `MAX_IMAGE_DIMENSION = 32_768`
@@ -127,14 +127,14 @@ D:\Project\Viewra-rs\
 | **JPEG XL** | `.jxl` (static & animated) | 100% Pure Rust | `jxl-oxide` | Bare codestream (`0xFF 0x0A`) + ISOBMFF container; animated frames within 32 MiB budget |
 | **SVG** | `.svg` | 100% Pure Rust | `resvg` + `usvg` + `tiny-skia` | Also powers optional raster fallback if needed; handles viewBox & HiDPI sizing |
 | **Camera RAW (10)** | `.dng`, `.cr2`, `.cr3`, `.nef`, `.arw`, `.raf`, `.orf`, `.rw2`, `.pef`, `.srw` | 100% Pure Rust | `rawler` | Supports all 10 formats including Canon CR3 (`ftyp crx `); sRGB/demosaic pipeline + embedded preview fallback for edge cases |
-| **HEIC / HEIF** | `.heic`, `.heif` | Dynamic `libheif` DLL + WIC fallback | `libloading` (dynamic `heif.dll` C ABI) + Windows WIC (`windows` crate) | Delay-loaded at runtime (zero hard import); if `heif.dll` present next to `Viewra.exe`, decodes HEVC out-of-the-box (LGPL compliant); otherwise falls back cleanly to Windows WIC |
+| **HEIC / HEIF** | `.heic`, `.heif` | Dynamic `libheif` DLL + WIC fallback | `libloading` (dynamic `heif.dll` C ABI) + Windows WIC (`windows` crate) | Delay-loaded at runtime (zero hard import); if `heif.dll` present next to `Photos.exe`, decodes HEVC out-of-the-box (LGPL compliant); otherwise falls back cleanly to Windows WIC |
 | **Color Management** | Embedded ICC v2/v4 | 100% Pure Rust | `moxcms` | Fast SIMD-accelerated ICC v2/v4 -> sRGB transform |
 | **Resampling** | Lanczos3 | 100% Pure Rust | `fast_image_resize` (or custom separable Lanczos-3 matching exact C++ kernel) | Clamped `[1..=16384]`, premultiplied-alpha safe |
 | **Allocator** | Global heap | Rust crate | `mimalloc` (`#[global_allocator]`) | Single-process memory efficiency matching C++ build |
 
 > **Research verification in Wave 1:** Before locking `Cargo.toml` versions, verify exact crate APIs and Windows MSVC `x86_64-pc-windows-msvc` compilation for `rawler`, `jxl-oxide`, `moxcms`, `image-webp`, and `rav1d` (avoiding any unexpected NASM/C toolchain requirement where pure-Rust exists).
 
-### 3.3 Camera & Navigation Math (`viewra-core::camera`)
+### 3.3 Camera & Navigation Math (`photos-core::camera`)
 Exact constants from reference `src/core/camera.hpp`:
 - `MIN_ZOOM = 0.05`, `MAX_ZOOM = 20.0` (note: UI displays `10%–2000%` or clamped per reference `camera.cpp` — match `camera.cpp` line-for-line!)
 - `ZOOM_STEP = 1.25`, `WHEEL_ZOOM_FACTOR = 1.14`
@@ -143,7 +143,7 @@ Exact constants from reference `src/core/camera.hpp`:
 - `PIXEL_SHARP_THRESHOLD = 4.0` (switches to nearest-neighbor crisp pixel rendering at `>= 400%` zoom)
 - `WheelNavAccumulator`: `DETENT = 120`, `RESET_MS = 250`
 
-### 3.4 Image Editing Operations (`viewra-core::ops` & `exif`)
+### 3.4 Image Editing Operations (`photos-core::ops` & `exif`)
 - `apply_exif_orientation(src, 1..=8)`
 - `rotate_buffer_90(src, steps_cw)`
 - `flip_buffer(src, flip_h, flip_v)`
@@ -156,18 +156,18 @@ Exact constants from reference `src/core/camera.hpp`:
 
 ---
 
-## 4. Win32 Integration & IPC Contract (`viewra-win32`)
+## 4. Win32 Integration & IPC Contract (`photos-win32`)
 
-All external OS contracts must remain **100% backward-compatible** with Viewra 1.0.0:
+Photos uses the following Windows integration contracts:
 
-1. **Settings Registry Root:** `HKCU\Software\Viewra\Viewra`
+1. **Settings Registry Root:** `HKCU\Software\Photos\Photos`
    - Keys: `theme_mode` (`"system" | "dark" | "light"`), `remember_window_state`, `window_placement` (binary `WINDOWPLACEMENT`), `wheel_action` (`"zoom" | "navigate"`), `loop_navigation`, `confirm_delete`, `last_directory`.
 2. **Named Pipe IPC (Single-Process Multi-Window):**
-   - Pipe name: `\\.\pipe\Viewra_IPC_<safe_user>` (exact sanitization logic from `src/win32/ipc.cpp`).
+   - Pipe name: `\\.\pipe\Photos_IPC_<safe_user>` (exact sanitization logic from `src/win32/ipc.cpp`).
    - Primary election: Named Mutex (`PrimaryElectionLock`) coalescing concurrent Explorer launches.
    - Wire protocol: UTF-8 JSON line `{"path": "..."}\n` (or `{}\n` for empty window) -> primary responds `"OK\n"` before secondary exits (`1500 ms` timeout).
 3. **File Associations & Explorer Integration:**
-   - HKCU `Software\Classes\Viewra.Image.<ext>`, `Software\Viewra\Capabilities\FileAssociations`, `Software\RegisteredApplications\Viewra`, `Software\Classes\Applications\Viewra.exe\SupportedTypes`, `OpenWithList`, `OpenWithProgids`.
+   - HKCU `Software\Classes\Photos.Image.<ext>`, `Software\Photos\Capabilities\FileAssociations`, `Software\RegisteredApplications\Photos`, `Software\Classes\Applications\Photos.exe\SupportedTypes`, `OpenWithList`, `OpenWithProgids`.
    - `UserChoice` override detection under `Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\<ext>\UserChoice`.
    - `open_windows_default_apps()` launches `ms-settings:defaultapps`.
 4. **DWM & Shell Ops:**
@@ -175,14 +175,14 @@ All external OS contracts must remain **100% backward-compatible** with Viewra 1
    - `DWMWA_USE_IMMERSIVE_DARK_MODE`, Win11 `DWMWA_CAPTION_COLOR` / `DWMWA_TEXT_COLOR`, Win10 NC repaint fallback.
    - `SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION)` reduced-motion check.
    - Shell: Modern `IFileOpenDialog` / `IFileSaveDialog`, Recycle Bin delete (`IFileOperation` / `SHFileOperationW`), Reveal in Explorer (`SHOpenFolderAndSelectItems`), Win32 Clipboard (DIB/PNG image copy & paste, CF_UNICODETEXT EXIF copy).
-5. **CI Self-Test Hook (`VIEWRA_SELF_TEST_OUT`):**
-   - If environment variable `VIEWRA_SELF_TEST_OUT` is set at startup, run headless round-trip PNG save/load + decoder readiness checks (`HEIF`, `JXL`, `RAW`, `mimalloc`), write `OK: ...` or `FAIL: ...` to the path, and exit `0` / `1` without opening a GUI window.
+5. **CI Self-Test Hook (`PHOTOS_SELF_TEST_OUT`):**
+   - If environment variable `PHOTOS_SELF_TEST_OUT` is set at startup, run headless round-trip PNG save/load + decoder readiness checks (`HEIF`, `JXL`, `RAW`, `mimalloc`), write `OK: ...` or `FAIL: ...` to the path, and exit `0` / `1` without opening a GUI window.
 
 ---
 
-## 5. Fluent 2 UI/UX Contract (`viewra-ui`)
+## 5. Fluent 2 UI/UX Contract (`photos-ui`)
 
-Authoritative pixel specification is [D:\Project\Viewra project\docs\design-system.md](file:///D:/Project/Viewra%20project/docs/design-system.md). Every rule below is mandatory:
+Authoritative pixel specification is [D:\Project\Photos project\docs\design-system.md](file:///D:/Project/Photos%20project/docs/design-system.md). Every rule below is mandatory:
 
 - **Typography:** Classic TrueType-hinted `Segoe UI` (fallback `Segoe UI Variable Text`), strict integer DIP ramp (`18/600`, `16/600`, `14/600`, `14/400`, `13/400`, `12/400`, `12/600`). Never use `MEDIUM (500)` or bold text inside buttons.
 - **DirectWrite Rendering Modes:**
@@ -213,7 +213,7 @@ Authoritative pixel specification is [D:\Project\Viewra project\docs\design-syst
 
 | Wave | Scope | Reference Parity Target | Stop & Review Gate |
 |---|---|---|---|
-| **Wave 1: `viewra-core`** | Workspace scaffold, `types`, `natural_sort`, `exif`, `color` (ICC), `ops`, `camera`, `cache`, all 25-format `codecs` (pure Rust + dynamic `libheif`/WIC), `loader` | All core unit tests ported from `tests/` (codecs, EXIF, ops, camera, natural sort, cache, lossless rotation) | `cargo fmt`, `clippy -D warnings`, `cargo test -p viewra-core` 100% green |
-| **Wave 2: `viewra-win32`** | `utils`, `settings`, `dwm`, `ipc` (`PrimaryElectionLock` + Named Pipe), `file_assoc`, `shell` | All Win32/IPC/Settings/FileAssoc tests ported from `tests/` (using isolated test registry roots & pipe names) | `cargo fmt`, `clippy -D warnings`, `cargo test -p viewra-win32` 100% green |
-| **Wave 3: `viewra-ui`** | `theme`, `render_context`, `icons` (105 SVGs), `widgets`, `popup`, `canvas`, `info_panel`, `dialogs` (Resize/Crop/Transform/Settings), `main_window` | All UI/D2D/Theme/Icon/MainWindow headless tests ported from `tests/` | `cargo fmt`, `clippy -D warnings`, `cargo test -p viewra-ui` 100% green |
-| **Wave 4: `viewra-app` & Packaging** | `coordinator`, `main.rs` (`mimalloc`, `VIEWRA_SELF_TEST_OUT`, IPC), `build.rs` (icon/manifest/version), `stage_release.ps1`, `installer/viewra.iss`, live manual UI/UX verification | Full 43+ parity test suite green, `VIEWRA_SELF_TEST_OUT` passes on staged `dist\Viewra\Viewra.exe`, portable ZIP & Inno Setup 7 build cleanly | Final sign-off report (test counts, binary size, startup/decode benchmark vs C++ original) |
+| **Wave 1: `photos-core`** | Workspace scaffold, `types`, `natural_sort`, `exif`, `color` (ICC), `ops`, `camera`, `cache`, all 25-format `codecs` (pure Rust + dynamic `libheif`/WIC), `loader` | All core unit tests ported from `tests/` (codecs, EXIF, ops, camera, natural sort, cache, lossless rotation) | `cargo fmt`, `clippy -D warnings`, `cargo test -p photos-core` 100% green |
+| **Wave 2: `photos-win32`** | `utils`, `settings`, `dwm`, `ipc` (`PrimaryElectionLock` + Named Pipe), `file_assoc`, `shell` | All Win32/IPC/Settings/FileAssoc tests ported from `tests/` (using isolated test registry roots & pipe names) | `cargo fmt`, `clippy -D warnings`, `cargo test -p photos-win32` 100% green |
+| **Wave 3: `photos-ui`** | `theme`, `render_context`, `icons` (105 SVGs), `widgets`, `popup`, `canvas`, `info_panel`, `dialogs` (Resize/Crop/Transform/Settings), `main_window` | All UI/D2D/Theme/Icon/MainWindow headless tests ported from `tests/` | `cargo fmt`, `clippy -D warnings`, `cargo test -p photos-ui` 100% green |
+| **Wave 4: `photos-app` & Packaging** | `coordinator`, `main.rs` (`mimalloc`, `PHOTOS_SELF_TEST_OUT`, IPC), `build.rs` (icon/manifest/version), `stage_release.ps1`, `installer/photos.iss`, live manual UI/UX verification | Full 43+ parity test suite green, `PHOTOS_SELF_TEST_OUT` passes on staged `dist\Photos\Photos.exe`, portable ZIP & Inno Setup 7 build cleanly | Final sign-off report (test counts, binary size, startup/decode benchmark vs C++ original) |

@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="assets/viewra.png" alt="Viewra Logo" width="96" height="96">
+<img src="assets/photos.png" alt="Photos Logo" width="96" height="96">
 
-# Viewra
+# Photos
 
 **Ultra-lightweight native Rust / Win32 / Direct2D 1.3 image viewer for Windows 10 & 11 — single self-contained executable supporting 15 image formats (including AVIF, HEIC/HEIF, JPEG XL, WebP & SVG) with zero runtime DLL dependencies.**
 
@@ -26,18 +26,13 @@
   - `Ctrl+,` / `Ctrl+.` (or `R` / `Shift+R`) rotates immediately on GPU with debounced atomic disk save.
   - **Inline Crop (`C`)** directly on the canvas with aspect-ratio presets, **Inline Straighten & Transform (`T`)** with `-180°..+180°` angle slider & flip/mirror, **Resize (`Ctrl+R`)** with Lanczos3 resampling, and **Save As (`Ctrl+S`)**.
 - **Single-Process Multi-Window Architecture:** Opening multiple images from File Explorer coalesces into one lightweight process via Win32 Named Pipe IPC, sharing a single GPU device and `mimalloc` allocator.
-- **Dual-Mode Installer (In-Place Upgrade from v1.x):** Choose **Current User** (no UAC admin) or **All Users** (requests UAC only when selected), with Windows File Associations & Explorer *"Open with"* integration for all 15 formats.
+- **Dual-Mode Installer:** Choose **Current User** (no UAC admin) or **All Users** (requests UAC only when selected), with Windows File Associations & Explorer *"Open with"* integration for all 15 formats.
 
 ---
 
 ## Quick Start
 
-### Download Pre-built Release
-
-Download **`Viewra-Setup-2.0.0.exe`** from [GitHub Releases](https://github.com/trieuntt/viewra/releases/latest).
-
-- On launch, choose **Install for me only** (no Admin required) or **Install for all users** (UAC).
-- Directly upgrades any existing Viewra v1.x installation while preserving your settings.
+Photos stores its own preferences under `HKCU\Software\Photos\Photos`. Build from the [rs-photos repository](https://github.com/trieuntt/rs-photos) to create the standalone app or installer.
 
 ### Build from Source
 
@@ -46,6 +41,9 @@ Requires **Windows 10/11 x64** and **Rust 1.89+** (`x86_64-pc-windows-msvc`). Op
 ```powershell
 # Run automated tests across all 4 crates
 cargo test --workspace
+
+# Build and self-test dist\Photos\Photos.exe
+.\build.cmd
 
 # Build optimized Release binary, run self-test, and compile Inno Setup 7 installer
 powershell -ExecutionPolicy Bypass -File scripts\stage_release.ps1
@@ -84,14 +82,14 @@ powershell -ExecutionPolicy Bypass -File scripts\stage_release.ps1
 
 ```text
 ├── Cargo.toml                     # 4-crate Rust workspace (LTO release profile)
-├── assets/                        # Multi-res viewra.ico, viewra.png, Win32 manifest & RC
+├── assets/                        # Multi-res photos.ico, photos.png, Win32 manifest & RC
 ├── crates/
-│   ├── viewra-core/               # Headless codecs, EXIF, ICC color, Lanczos3/crop/transform, cache
-│   ├── viewra-win32/              # Settings (HKCU), File Associations, Named-Pipe IPC, Shell & DWM
-│   ├── viewra-ui/                 # Direct3D11/Direct2D 1.3 Fluent 2 canvas, Command Palette, Filmstrip, inline edit
-│   └── viewra-app/                # Entry point & single-process multi-window coordinator
+│   ├── photos-core/               # Headless codecs, EXIF, ICC color, Lanczos3/crop/transform, cache
+│   ├── photos-win32/              # Settings (HKCU), File Associations, Named-Pipe IPC, Shell & DWM
+│   ├── photos-ui/                 # Direct3D11/Direct2D 1.3 Fluent 2 canvas, Command Palette, Filmstrip, inline edit
+│   └── photos-app/                # Entry point & single-process multi-window coordinator
 ├── installer/
-│   └── viewra.iss                 # Inno Setup 7 dual-mode (Per-User / All-Users) script
+│   └── photos.iss                 # Inno Setup 7 dual-mode (Per-User / All-Users) script
 ├── scripts/
 │   └── stage_release.ps1          # Release build, self-test & Inno Setup 7 packaging
 └── THIRD_PARTY_LICENSES.txt       # Open-source crate license attributions
@@ -101,6 +99,6 @@ powershell -ExecutionPolicy Bypass -File scripts\stage_release.ps1
 
 ## License & Third-Party Notices
 
-Viewra's source code is licensed under the [MIT License](LICENSE).
+The Photos source code is licensed under the [MIT License](LICENSE).
 
 See [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt) for complete third-party crate attributions and license texts.

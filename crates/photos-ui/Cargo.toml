@@ -1,0 +1,15 @@
+[package]
+name = "photos-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+photos-core = { path = "../photos-core" }
+photos-win32 = { path = "../photos-win32" }
+windows.workspace = true
+windows-numerics.workspace = true

@@ -1,10 +1,10 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/viewra-core",
-    "crates/viewra-win32",
-    "crates/viewra-ui",
-    "crates/viewra-app",
+    "crates/photos-core",
+    "crates/photos-win32",
+    "crates/photos-ui",
+    "crates/photos-app",
 ]
 
 [workspace.package]

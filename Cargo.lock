@@ -714,6 +714,57 @@ dependencies = [
 ]
 
 [[package]]
+name = "photos-app"
+version = "2.0.0"
+dependencies = [
+ "embed-resource",
+ "mimalloc",
+ "photos-core",
+ "photos-ui",
+ "photos-win32",
+ "windows",
+]
+
+[[package]]
+name = "photos-core"
+version = "2.0.0"
+dependencies = [
+ "av1oxide",
+ "gif",
+ "ico",
+ "image",
+ "image-webp",
+ "jpeg-encoder",
+ "jxl-oxide",
+ "libloading",
+ "moxcms",
+ "png",
+ "resvg",
+ "thiserror",
+ "tiff",
+ "windows",
+ "zune-jpeg",
+]
+
+[[package]]
+name = "photos-ui"
+version = "2.0.0"
+dependencies = [
+ "photos-core",
+ "photos-win32",
+ "windows",
+ "windows-numerics",
+]
+
+[[package]]
+name = "photos-win32"
+version = "2.0.0"
+dependencies = [
+ "photos-core",
+ "windows",
+]
+
+[[package]]
 name = "pico-args"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1212,57 +1263,6 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
-
-[[package]]
-name = "viewra-app"
-version = "2.0.0"
-dependencies = [
- "embed-resource",
- "mimalloc",
- "viewra-core",
- "viewra-ui",
- "viewra-win32",
- "windows",
-]
-
-[[package]]
-name = "viewra-core"
-version = "2.0.0"
-dependencies = [
- "av1oxide",
- "gif",
- "ico",
- "image",
- "image-webp",
- "jpeg-encoder",
- "jxl-oxide",
- "libloading",
- "moxcms",
- "png",
- "resvg",
- "thiserror",
- "tiff",
- "windows",
- "zune-jpeg",
-]
-
-[[package]]
-name = "viewra-ui"
-version = "2.0.0"
-dependencies = [
- "viewra-core",
- "viewra-win32",
- "windows",
- "windows-numerics",
-]
-
-[[package]]
-name = "viewra-win32"
-version = "2.0.0"
-dependencies = [
- "viewra-core",
- "windows",
-]
 
 [[package]]
 name = "vswhom"
