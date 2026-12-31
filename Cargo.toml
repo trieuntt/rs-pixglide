@@ -1,10 +1,10 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/photos-core",
-    "crates/photos-win32",
-    "crates/photos-ui",
-    "crates/photos-app",
+    "crates/pixglide-core",
+    "crates/pixglide-win32",
+    "crates/pixglide-ui",
+    "crates/pixglide-app",
 ]
 
 [workspace.package]

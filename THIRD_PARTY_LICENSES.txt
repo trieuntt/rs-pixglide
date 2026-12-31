@@ -1,7 +1,7 @@
-Photos (Rust Edition) — Third-Party Open Source Licenses
+PixGlide (Rust Edition) — Third-Party Open Source Licenses
 ========================================================
 
-Photos is distributed under the MIT License.
+PixGlide is distributed under the MIT License.
 This standalone Windows executable statically embeds the following open-source crates:
 
 1. windows / windows-numerics (Microsoft)

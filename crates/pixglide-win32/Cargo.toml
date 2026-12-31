@@ -1,0 +1,16 @@
+[package]
+name = "pixglide-win32"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+pixglide-core = { path = "../pixglide-core" }
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
+winreg = "0.56"

@@ -1,4 +1,4 @@
-# Architecture Decision Records (ADRs) — rs-photos
+# Architecture Decision Records (ADRs) — rs-pixglide
 
 Decisions locked with the user during `/rust-anything` Round 1 design interview on `2026-12-02`.
 Follows `/rust-anything` ADR numbering rules: never renumber; supersede with a new ADR if a decision changes.
@@ -7,17 +7,17 @@ Follows `/rust-anything` ADR numbering rules: never renumber; supersede with a n
 
 ## ADR-001: Standalone Rust Workspace Separate from C++ Reference
 - **Status:** accepted (2026-12-02)
-- **Context:** The original Photos project (`D:\Project\Photos project`) is a C++20/CMake/vcpkg Windows desktop application. The user requested a complete, standalone Rust copy while preserving UI/UX and behavior.
-- **Decision:** Create an independent Cargo workspace at `D:\Project\rs-photos` with 4 crates (`photos-core`, `photos-win32`, `photos-ui`, `photos-app`). Keep `D:\Project\Photos project` strictly read-only as the behavioral reference and test oracle.
-- **Consequences:** Zero risk of breaking the C++ build; clean Cargo-native project structure; assets (`photos.ico`, `photos.png`, `photos.manifest`) and Inno Setup script are copied and adapted inside `D:\Project\rs-photos`.
+- **Context:** The original PixGlide project (`D:\Project\PixGlide project`) is a C++20/CMake/vcpkg Windows desktop application. The user requested a complete, standalone Rust copy while preserving UI/UX and behavior.
+- **Decision:** Create an independent Cargo workspace at `D:\Project\rs-pixglide` with 4 crates (`pixglide-core`, `pixglide-win32`, `pixglide-ui`, `pixglide-app`). Keep `D:\Project\PixGlide project` strictly read-only as the behavioral reference and test oracle.
+- **Consequences:** Zero risk of breaking the C++ build; clean Cargo-native project structure; assets (`pixglide.ico`, `pixglide.png`, `pixglide.manifest`) and Inno Setup script are copied and adapted inside `D:\Project\rs-pixglide`.
 
 ---
 
 ## ADR-002: Native Win32 / Direct3D11 / Direct2D 1.3 / DirectWrite 3 via Official `windows` Crate
 - **Status:** accepted (2026-12-02)
-- **Context:** Photos's signature feel depends on calibrated Windows 11 Fluent 2 ClearType pixel-grid hinting (`Segoe UI`), `UpdateLayeredWindow` per-pixel alpha popups, native DWM titlebar dark/light sync, Per-Monitor V2 HiDPI, 5-size optical SVG icons, and zero-copy `ID2D1Bitmap1` GPU canvas rendering. Cross-platform GUI crates (`egui`, `iced`, `wgpu`) or WebView2 cannot reproduce this fidelity or ultra-low memory footprint.
+- **Context:** PixGlide's signature feel depends on calibrated Windows 11 Fluent 2 ClearType pixel-grid hinting (`Segoe UI`), `UpdateLayeredWindow` per-pixel alpha popups, native DWM titlebar dark/light sync, Per-Monitor V2 HiDPI, 5-size optical SVG icons, and zero-copy `ID2D1Bitmap1` GPU canvas rendering. Cross-platform GUI crates (`egui`, `iced`, `wgpu`) or WebView2 cannot reproduce this fidelity or ultra-low memory footprint.
 - **Decision:** Write the entire UI and rendering layer in Rust using Microsoft's official `windows` crate (`Win32`, `Direct3D11`, `DXGI`, `Direct2D`, `DirectWrite`, `Dwm`, `Shell`, `WIC`), wrapped behind safe idiomatic Rust RAII abstractions.
-- **Consequences:** 100% pixel-faithful UI/UX parity and identical native lightness/startup speed. Requires disciplined `unsafe` isolation with `// SAFETY:` comments inside `photos-win32` and `photos-ui`.
+- **Consequences:** 100% pixel-faithful UI/UX parity and identical native lightness/startup speed. Requires disciplined `unsafe` isolation with `// SAFETY:` comments inside `pixglide-win32` and `pixglide-ui`.
 
 ---
 
@@ -31,8 +31,8 @@ Follows `/rust-anything` ADR numbering rules: never renumber; supersede with a n
 
 ## ADR-004: 100% Feature Scope, 43+ Test Parity & 4-Wave Checkpoints
 - **Status:** accepted (2026-12-02)
-- **Context:** The user wants a full replacement-grade Rust version of Photos, including editing tools, lossless rotation, single-process IPC, HKCU file associations, unit tests, and portable/Inno Setup packaging.
-- **Decision:** Port 100% of features and mirror all 43+ automated test cases from `D:\Project\Photos project\tests\`. Execute in 4 Waves (`Wave 1: photos-core` -> `Wave 2: photos-win32` -> `Wave 3: photos-ui` -> `Wave 4: photos-app & packaging`), stopping after each Wave to report `fmt`, `clippy -D warnings`, `cargo test` results, and any behavioral edge cases for user approval.
+- **Context:** The user wants a full replacement-grade Rust version of PixGlide, including editing tools, lossless rotation, single-process IPC, HKCU file associations, unit tests, and portable/Inno Setup packaging.
+- **Decision:** Port 100% of features and mirror all 43+ automated test cases from `D:\Project\PixGlide project\tests\`. Execute in 4 Waves (`Wave 1: pixglide-core` -> `Wave 2: pixglide-win32` -> `Wave 3: pixglide-ui` -> `Wave 4: pixglide-app & packaging`), stopping after each Wave to report `fmt`, `clippy -D warnings`, `cargo test` results, and any behavioral edge cases for user approval.
 - **Consequences:** Structured, verifiable progress across sessions with zero silent regressions.
 
 ---
@@ -40,26 +40,26 @@ Follows `/rust-anything` ADR numbering rules: never renumber; supersede with a n
 ## ADR-005: Methodology Adaptation for C++20 Desktop App
 - **Status:** accepted (2026-12-02)
 - **Context:** The `rust-anything` CLI supports C (`extern "C"`), TS/JS, Python, Go, etc., for CLI/HTTP/library targets, and does not parse C++20 classes/templates or drive interactive Win32 GUI apps.
-- **Decision:** Apply the `rust-anything` whole-app discipline manually without invoking C-only bridge commands: maintain `DECISIONS.md`, `MAP.md`, `GLOSSARY.md`, `HANDOFF.md`; verify every crate against strict quality gates (`cargo fmt`, `cargo clippy -D warnings`, `cargo test`, zero unjustified `unsafe`/`unwrap`); and verify end-to-end parity against the C++ binary's test cases and `PHOTOS_SELF_TEST_OUT`.
+- **Decision:** Apply the `rust-anything` whole-app discipline manually without invoking C-only bridge commands: maintain `DECISIONS.md`, `MAP.md`, `GLOSSARY.md`, `HANDOFF.md`; verify every crate against strict quality gates (`cargo fmt`, `cargo clippy -D warnings`, `cargo test`, zero unjustified `unsafe`/`unwrap`); and verify end-to-end parity against the C++ binary's test cases and `PIXGLIDE_SELF_TEST_OUT`.
 - **Consequences:** Retains full rigor and multi-session continuity while avoiding incompatible CLI tooling.
 
 ---
 
 ## ADR-006: Independent Windows application identity
 - **Status:** accepted (2026-12-02)
-- **Context:** Photos needs its own settings, installation and single-process IPC.
+- **Context:** PixGlide needs its own settings, installation and single-process IPC.
 - **Decision:** Use the following identifiers:
-  - Registry root: `HKCU\Software\Photos\Photos`
-  - ProgID schema: `Photos.Image.<ext>` and `Software\Photos\Capabilities`
-  - Named pipe name & protocol: `Photos_IPC_<safe_user>`, `{"path": "..."}\n` -> `OK\n`
-  - Inno Setup `AppId={{A1E8C69D-21F8-4AF3-A61C-9B02FC967D58}`
-  - CI self-test env hook: `PHOTOS_SELF_TEST_OUT`
-- **Consequences:** `rs-photos` uses only its own application settings.
+  - Registry root: `HKCU\Software\PixGlide\Settings`
+  - ProgID schema: `PixGlide.Image.<ext>` and `Software\PixGlide\Capabilities`
+  - Named pipe name & protocol: `PixGlide_IPC_<safe_user>`, `{"path": "..."}\n` -> `OK\n`
+  - Inno Setup `AppId={{675D81E8-BFFA-427E-8AFE-2CBCE1ADA63A}`
+  - CI self-test env hook: `PIXGLIDE_SELF_TEST_OUT`
+- **Consequences:** `rs-pixglide` uses only its own application settings.
 
 ---
 
 ## ADR-007: Global Memory Allocator (`mimalloc`)
 - **Status:** accepted (2026-12-02)
-- **Context:** C++ Photos uses `mimalloc` for fast multi-window/multi-threaded image buffer allocation and lower fragmentation.
-- **Decision:** Configure `mimalloc` as `#[global_allocator]` in `photos-app` (pure Cargo dependency, statically linked—no external `mimalloc.dll` / `mimalloc-redirect.dll` required).
+- **Context:** C++ PixGlide uses `mimalloc` for fast multi-window/multi-threaded image buffer allocation and lower fragmentation.
+- **Decision:** Configure `mimalloc` as `#[global_allocator]` in `pixglide-app` (pure Cargo dependency, statically linked—no external `mimalloc.dll` / `mimalloc-redirect.dll` required).
 - **Consequences:** Keeps high allocation performance while simplifying the Windows deployment bundle.

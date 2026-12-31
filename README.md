@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="assets/photos.png" alt="Photos Logo" width="96" height="96">
+<img src="assets/pixglide.png" alt="PixGlide Logo" width="96" height="96">
 
-# Photos
+# PixGlide
 
 **Ultra-lightweight native Rust / Win32 / Direct2D 1.3 image viewer for Windows 10 & 11 — single self-contained executable supporting 15 image formats (including AVIF, HEIC/HEIF, JPEG XL, WebP & SVG) with zero runtime DLL dependencies.**
 
@@ -30,9 +30,15 @@
 
 ---
 
+## Windows integration
+
+In **Settings → Integration**, turn on **Show PixGlide in Open with** to register all supported image types for your account. **Open Default Apps** opens Windows Settings so you can choose which types to open by default. Windows controls the default viewer.
+
+Setup offers one registration checkbox and an optional **Open Windows Default Apps** action on the final page. An all-users registration is managed by the installer. Each user chooses their own defaults.
+
 ## Quick Start
 
-Photos stores its own preferences under `HKCU\Software\Photos\Photos`. Build from the [rs-photos repository](https://github.com/trieuntt/rs-photos) to create the standalone app or installer.
+PixGlide stores its own preferences under `HKCU\Software\PixGlide\Settings`. Build from the [rs-pixglide repository](https://github.com/trieuntt/rs-pixglide) to create the standalone app or installer.
 
 ### Build from Source
 
@@ -42,7 +48,7 @@ Requires **Windows 10/11 x64** and **Rust 1.89+** (`x86_64-pc-windows-msvc`). Op
 # Run automated tests across all 4 crates
 cargo test --workspace
 
-# Build and self-test dist\Photos\Photos.exe
+# Build and self-test dist\PixGlide\PixGlide.exe
 .\build.cmd
 
 # Build optimized Release binary, run self-test, and compile Inno Setup 7 installer
@@ -82,14 +88,14 @@ powershell -ExecutionPolicy Bypass -File scripts\stage_release.ps1
 
 ```text
 ├── Cargo.toml                     # 4-crate Rust workspace (LTO release profile)
-├── assets/                        # Multi-res photos.ico, photos.png, Win32 manifest & RC
+├── assets/                        # Multi-res pixglide.ico, pixglide.png, Win32 manifest & RC
 ├── crates/
-│   ├── photos-core/               # Headless codecs, EXIF, ICC color, Lanczos3/crop/transform, cache
-│   ├── photos-win32/              # Settings (HKCU), File Associations, Named-Pipe IPC, Shell & DWM
-│   ├── photos-ui/                 # Direct3D11/Direct2D 1.3 Fluent 2 canvas, Command Palette, Filmstrip, inline edit
-│   └── photos-app/                # Entry point & single-process multi-window coordinator
+│   ├── pixglide-core/               # Headless codecs, EXIF, ICC color, Lanczos3/crop/transform, cache
+│   ├── pixglide-win32/              # Settings (HKCU), File Associations, Named-Pipe IPC, Shell & DWM
+│   ├── pixglide-ui/                 # Direct3D11/Direct2D 1.3 Fluent 2 canvas, Command Palette, Filmstrip, inline edit
+│   └── pixglide-app/                # Entry point & single-process multi-window coordinator
 ├── installer/
-│   └── photos.iss                 # Inno Setup 7 dual-mode (Per-User / All-Users) script
+│   └── pixglide.iss                 # Inno Setup 7 dual-mode (Per-User / All-Users) script
 ├── scripts/
 │   └── stage_release.ps1          # Release build, self-test & Inno Setup 7 packaging
 └── THIRD_PARTY_LICENSES.txt       # Open-source crate license attributions
@@ -99,6 +105,6 @@ powershell -ExecutionPolicy Bypass -File scripts\stage_release.ps1
 
 ## License & Third-Party Notices
 
-The Photos source code is licensed under the [MIT License](LICENSE).
+The PixGlide source code is licensed under the [MIT License](LICENSE).
 
 See [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt) for complete third-party crate attributions and license texts.
